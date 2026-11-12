@@ -1,0 +1,3 @@
+The country outlines in world_countries.json are simplified from Natural Earth
+1:110m Admin 0 Countries data. Natural Earth data is public domain.
+Source: https://www.naturalearthdata.com/
