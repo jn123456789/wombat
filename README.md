@@ -1,0 +1,150 @@
+# Risk
+
+Run the game with `python main.py` after installing the dependencies from
+`pyproject.toml`. The game is local pass-and-play for two to six players.
+Use the tabs at the right edge to switch between the troop controls and an
+infrastructure view showing player material totals and continent bonuses.
+Return to **Troops** to use the game controls.
+
+## Infrastructure
+
+During reinforcement, select an owned territory, open **Infrastructure** and
+build a supply depot for 24 materials stored in that territory. Each depot
+increases that territory's limit for each limited troop type by one; already
+unlimited infantry and materials ferries remain unlimited. Multiple depots
+stack. Depots remain in the territory when it is captured.
+
+Build a factory for 30 local materials to increase that territory's production
+by one material per turn. Factories stack and remain with the territory when
+captured. Their production is additional to the minimum-income bonus.
+
+## Materials and troops
+
+At the start of each turn, each owned territory produces one material plus
+one per factory, stored there. The player distributes any extra materials
+needed to reach the minimum of nine, plus bonuses for fully controlled
+continents, among their territories of choice. Select a territory and use
+**+1**, **+10**, or **All** until the bonus is allocated. Unspent materials
+remain in their territories.
+
+During reinforcement, select an owned territory and a troop type, then press
+**Buy**. Purchases use only that territory's materials. To move materials,
+select the source, press **Transfer**, select an adjacent friendly territory,
+and choose **+1**, **+10**, or **All**. Transfers may be repeated through
+multiple adjacent territories in the same turn. Select **End Reinforcement**
+when finished. If a territory is captured, its stored materials are allocated
+by the former owner to their remaining territories; if they have none, those
+materials are lost.
+
+| Troop | Cost | Attack dice | Defense dice | Allowed territory | Limit per territory |
+|---|---:|---:|---:|---|---:|
+| Tank | 3 | 3 | 3 | Land | 8 |
+| Battleship | 9 | 2 | 4 | Ocean | 6 |
+| Fighter plane | 15 | 5 | 1 | Either | 5 |
+| Infantry | 1 | 1 | 1 | Land | Unlimited |
+| Bomber | 18 | 7 | 0 | Either | 4 |
+| Submarine | 15 | Support | Support | Ocean | 2 |
+| Aircraft carrier | 18 | 0 | 0 | Ocean | 3 |
+| Materials ferry | 3 | 0 | 0 | Either | Unlimited |
+
+Limits apply during setup, purchases, fortification, capture and retreats.
+Fortification moves only as many troops as fit. Retreating bombers and
+battleships can be distributed among eligible territories with room; troops
+that cannot find room are lost.
+
+Each aircraft carrier provides three shared extra spaces for fighter planes
+and bombers in its ocean territory, beyond their respective limits of
+five and four plus any depot bonuses. Carriers do not fight and cannot hold or capture a territory
+without another troop that can do so. A carrier cannot be fortified away if
+the remaining aircraft would exceed the available capacity.
+
+Ocean territories are Hawaii and the three trenches; all other territories are land.
+Hawaii remains part of North America for continent bonuses.
+Land territory borders follow the coastlines; the four ocean territories
+appear as separate hexagonal regions. Click a colored region or its troop
+marker to select it. Existing attack and fortification connections remain
+unchanged, including connections across water. Lines connect adjacent
+territories; lines ending at opposite map edges continue across the map seam.
+Tonga Trench connects to Peru and Wilkes Land, and Hawaii connects to the
+Western United States.
+Troop and terrain restrictions still determine which attacks are possible.
+Hover over a territory to see its terrain and troop counts. Initial setup
+uses free tanks on land and free battleships in the ocean.
+
+## Battles and movement
+
+Select an owned territory and an adjacent enemy territory, then press
+**Battle**. All troops allowed in the destination participate except for
+one troop left behind. The garrison is an ineligible troop if possible;
+otherwise it is the cheapest troop available. Troops that cannot enter the
+destination stay behind.
+Submarines and carriers cannot be the only troops left to hold the source or
+capture a territory; a non-support troop must remain in the source and participate.
+
+When attacking land, battleships in adjacent friendly oceans can join a
+land or air attack. Click each highlighted ocean to cycle how many of its
+battleships join, then press **Start Battle**; selecting none starts an
+ordinary attack. Each ocean must retain a non-support garrison. Battleships
+cannot capture land alone: at least one attacking land or air troop must
+survive. Once committed, the battle must continue until the land is captured
+or no land or air attackers remain. Then choose adjacent friendly oceans
+for surviving battleships to withdraw to.
+
+Each troop fights at most one duel per battle. Identical types are paired
+first; remaining troops are paired by closest type in the order tank, battleship,
+fighter plane. Infantry can duel only tanks, after matching identical types.
+Attacking bombers fight fighter planes first, then tanks, then battleships;
+they never duel infantry. Each bomber that wins against a tank eliminates one
+surviving defending infantry unit after all duels are complete.
+Each troop rolls its attack or defense dice, and the higher total wins;
+ties favor the defender. The losing troop is removed.
+
+After the duels, unmatched infantry facing surviving enemies with no tanks
+must retreat. Their owner chooses an adjacent friendly land territory
+for all of those infantry. If none is available, the infantry are lost without
+rolling. Defending infantry retreat first; attacking infantry do not retreat
+if the enemy territory is empty, and can capture it. The attacking garrison
+does not participate or retreat.
+
+Defending bombers do not fight. Once all other defenders have been defeated
+or retreated, surviving attackers force the bombers to retreat to any other
+friendly territories chosen by their owner, even across the map. If there is
+not enough room, the remaining bombers are lost. If no attackers survive,
+the bombers stay and hold the territory.
+
+Submarines are ocean-only support troops and do not duel. Each participating
+submarine adds one attack die to every duel against a defending battleship;
+each defending submarine adds one defense die to every duel against an
+attacking battleship. The bonus does not apply against other troop types and
+stacks for every participating submarine. The base limit is two submarines
+per territory; supply depots increase that limit.
+
+When all non-support defenders are gone and non-support attackers survive,
+defending submarines retreat one at a time to other friendly ocean territories
+with room. Their owner chooses each destination; if no eligible space remains,
+the remaining submarines are lost. A submarine cannot hold a territory alone.
+Defending aircraft carriers retreat in the same way after submarines.
+
+If defenders remain, press **Battle** again to fight another round. If all defenders are defeated or retreat,
+eligible survivors move into the captured territory up to its capacity; any
+excess aircraft stay in the source. Fighter planes and bombers can
+capture and hold territories by themselves.
+
+During fortification, select two adjacent owned territories, choose a troop
+type and a count, and press **Fortify**. Troops must be allowed in their
+destination, and at least one troop must remain in the source.
+
+Materials ferries do not fight, hold or capture territory, or use aircraft
+carrier spaces. When a territory is captured, its defending ferries are
+destroyed and its materials return to the former owner as described above.
+All ferries in an attacking source accompany a successful capture; choose
+how many source materials they carry, including zero. If the attack fails
+or continues, they and the materials remain at the source. Attack movement
+does not use a ferry's relocation.
+
+After ending attacks and before fortification, relocate each ferry at most
+once to any other friendly territory. Select its source and destination,
+press **Move Ferry**, choose the material amount, and confirm. Ferries can
+carry any amount of local materials, including materials transferred earlier
+in the turn. Materials merge into the destination's local balance immediately.
+Choose **Finish Ferries** when done, then fortify normally.
