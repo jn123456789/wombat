@@ -52,7 +52,8 @@ class BoardRenderingTests(unittest.TestCase):
             main.draw_board(surface, game, buttons, (0, 0), panel_view="infrastructure")
         rendered = [call.args[1] for call in render_text.call_args_list]
         self.assertIn("Supply depot: 24 materials, +1 troop limits", rendered)
-        self.assertIn("Factory: 30 materials, +1 production", rendered)
+        self.assertIn("Factory: 30 materials, +2 allocatable", rendered)
+        self.assertIn("Hospital: 24, defensive infantry evacuation", rendered)
         self.assertIn("TABLE", rendered)
         self.assertIn("CONTINENTS", rendered)
         for _, _, rect in buttons["panel_tabs"]:
@@ -168,6 +169,72 @@ class BoardRenderingTests(unittest.TestCase):
                 main.main()
         self.assertEqual(territory.factories, 1)
         self.assertEqual(territory.materials, 1)
+
+    def test_hospital_purchase_through_infrastructure_tab(self):
+        game = main.RiskGame(2)
+        game.phase = "reinforce"
+        territory = next(t for t in game.owned(0) if not t.is_ocean)
+        territory.materials = 25
+        buttons = main.make_buttons()
+        tabs = {view: rect for view, _, rect in buttons["panel_tabs"]}
+        positions = [(160, 520), tabs["infrastructure"].center, territory.pos,
+                     buttons["buy_hospital"].center]
+        events = [[pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=pos)] for pos in positions]
+        events.append([pygame.event.Event(pygame.QUIT)])
+        with patch.object(main, "RiskGame", return_value=game), \
+                patch.object(pygame.event, "get", side_effect=events):
+            with self.assertRaises(SystemExit):
+                main.main()
+        self.assertEqual((territory.hospitals, territory.materials), (1, 1))
+
+    def test_turn_popup_blocks_controls_until_clicked_and_consumes_click(self):
+        game = main.RiskGame(2)
+        game.phase = "fortify"
+        territory = game.owned(1)[0]
+        buttons = main.make_buttons()
+        click = lambda pos: pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=pos)
+        events = [
+            [click((160, 520))],
+            [click(buttons["end_fortify"].center), click(main.TURN_POPUP_RECT.center)],
+            [click(territory.pos), pygame.event.Event(pygame.KEYDOWN, key=pygame.K_2),
+             pygame.event.Event(pygame.MOUSEWHEEL, y=1)],
+            [click(main.TURN_POPUP_RECT.center), click(territory.pos)],
+            [click(territory.pos)],
+            [pygame.event.Event(pygame.QUIT)],
+        ]
+        with patch.object(main, "RiskGame", return_value=game), \
+                patch.object(pygame.event, "get", side_effect=events), \
+                patch.object(main, "draw_turn_popup", wraps=main.draw_turn_popup) as popup, \
+                patch.object(game, "select", wraps=game.select) as select:
+            with self.assertRaises(SystemExit):
+                main.main()
+        self.assertEqual(game.player, 1)
+        self.assertFalse(game.turn_handoff)
+        self.assertEqual(game.troop_type, "tank")
+        self.assertEqual(popup.call_count, 2)
+        select.assert_called_once_with(territory.name)
+
+    def test_turn_handoffs_cover_setup_and_skip_eliminated_players(self):
+        game = main.RiskGame(3)
+        game.start_pools = [0, 1, 1]
+        game.next_player()
+        self.assertEqual((game.player, game.phase, game.turn_handoff), (1, "setup", True))
+        game.turn_handoff = False
+        game.next_player()
+        self.assertEqual((game.player, game.phase, game.turn_handoff), (2, "setup", True))
+        game.turn_handoff = False
+        game.next_player()
+        self.assertEqual(game.player, 0)
+        self.assertTrue(game.turn_handoff)
+        self.assertIn(game.phase, ("allocate", "reinforce"))
+        for territory in game.territories.values():
+            if territory.owner == 1:
+                territory.owner = 0
+        game.phase = "fortify"
+        game.turn_handoff = False
+        game.next_player()
+        self.assertEqual(game.player, 2)
+        self.assertTrue(game.turn_handoff)
 
     def test_connections_match_adjacency_and_follow_zoom(self):
         surface = pygame.Surface((main.WIDTH, main.HEIGHT))
@@ -800,6 +867,103 @@ class TerritoryShapeTests(unittest.TestCase):
         self.assertEqual(main.territory_at(main.screen_to_map(screen_point, zoom, offset), territories), "Brazil")
 
 
+class LandBorderLinkTests(unittest.TestCase):
+    def test_all_land_links_follow_visible_borders_and_are_bidirectional(self):
+        territories = main.build_territories()
+        shapes = main.territory_shapes()
+        for territory in territories.values():
+            for name in territory.neighbors:
+                neighbor = territories[name]
+                with self.subTest(source=territory.name, destination=name):
+                    self.assertIn(territory.name, neighbor.neighbors)
+                    if (territory.is_ocean or neighbor.is_ocean or "Iceland" in (territory.name, name)
+                            or frozenset((territory.name, name)) in main.SPECIAL_LAND_LINKS):
+                        continue
+                    shape = shapes[territory.name][0]
+                    other = shapes[name][0]
+                    self.assertTrue(any(shape.overlap(other, offset) is not None
+                                        for offset in ((0, 0), (1, 0), (-1, 0),
+                                                       (0, 1), (0, -1))))
+
+    def test_ocean_connections_unchanged_in_both_directions(self):
+        original = main.build_base_territories()
+        territories = main.build_territories()
+        for name, territory in original.items():
+            original_ocean_links = {neighbor for neighbor in territory.neighbors
+                                    if territory.is_ocean or original[neighbor].is_ocean}
+            actual_ocean_links = {neighbor for neighbor in territories[name].neighbors
+                                  if territory.is_ocean or territories[neighbor].is_ocean}
+            with self.subTest(territory=name):
+                self.assertEqual(actual_ocean_links, original_ocean_links)
+
+    def test_iceland_retains_its_original_links(self):
+        original = main.build_base_territories()
+        territories = main.build_territories()
+        self.assertEqual(territories["Iceland"].neighbors, original["Iceland"].neighbors)
+        for name in original["Iceland"].neighbors:
+            self.assertIn("Iceland", territories[name].neighbors)
+
+    def test_wilkes_land_and_antarctic_peninsula_are_connected_for_attacks(self):
+        for source_name, target_name in (("Wilkes Land", "Antarctic Peninsula"),
+                                         ("Antarctic Peninsula", "Wilkes Land")):
+            with self.subTest(source=source_name):
+                game = main.RiskGame(2)
+                source, target = game.territories[source_name], game.territories[target_name]
+                source.owner, target.owner = 0, 1
+                source.troops, target.troops = troops(tank=2), troops(tank=1)
+                game.phase = "attack"
+                game.select(source.name)
+                game.select(target.name)
+                self.assertEqual(game.target, target.name)
+                with patch.object(main.random, "randint", side_effect=[6] * 3 + [1] * 3):
+                    game.roll_attack()
+                self.assertEqual(target.owner, 0)
+
+    def test_special_land_links_draw_and_allow_attacks_in_both_directions(self):
+        pygame.init()
+        self.addCleanup(pygame.quit)
+        surface = pygame.Surface((main.WIDTH, main.HEIGHT))
+        territories = main.build_territories()
+        with patch.object(pygame.draw, "line") as draw:
+            main.draw_territory_connections(surface, territories, 1, (0, 0))
+        lines = [frozenset((call.args[2], call.args[3])) for call in draw.call_args_list]
+        pairs = (("Argentina", "Antarctic Peninsula"), ("Wilkes Land", "Eastern Australia"),
+                 ("South Africa", "Enderby Land"), ("North Africa", "Brazil"))
+        for first, second in pairs:
+            for start, end in main.connection_segments(territories[first].pos, territories[second].pos):
+                self.assertIn(frozenset((start, end)), lines)
+            for source_name, target_name in ((first, second), (second, first)):
+                with self.subTest(source=source_name, target=target_name):
+                    game = main.RiskGame(2)
+                    source, target = game.territories[source_name], game.territories[target_name]
+                    source.owner, target.owner = 0, 1
+                    source.troops, target.troops = troops(tank=2), troops(tank=1)
+                    game.phase = "attack"
+                    game.select(source.name)
+                    game.select(target.name)
+                    self.assertEqual(game.target, target.name)
+                    with patch.object(main.random, "randint", side_effect=[6] * 3 + [1] * 3):
+                        game.roll_attack()
+                    self.assertEqual(target.owner, 0)
+
+    def test_nonbordering_land_cannot_be_selected_or_attacked(self):
+        game = main.RiskGame(2)
+        game.phase = "attack"
+        source, target = game.territories["Alaska"], game.territories["Kamchatka"]
+        source.owner, target.owner = 0, 1
+        source.troops, target.troops = troops(tank=2), troops(tank=1)
+        self.assertIn(target.name, main.build_base_territories()[source.name].neighbors)
+        self.assertNotIn(target.name, source.neighbors)
+        game.select(source.name)
+        game.select(target.name)
+        self.assertIsNone(game.target)
+        game.target = target.name
+        with patch.object(main.random, "randint") as roll:
+            game.roll_attack()
+        roll.assert_not_called()
+        self.assertEqual(target.owner, 1)
+
+
 class MaterialsTests(unittest.TestCase):
     def setUp(self):
         self.game = main.RiskGame(2)
@@ -816,9 +980,9 @@ class MaterialsTests(unittest.TestCase):
     def test_factory_income_does_not_reduce_minimum_or_continent_bonus(self):
         self.game.territories["Brazil"].factories = 3
         self.game.begin_turn()
-        self.assertEqual(self.game.territories["Brazil"].materials, 4)
-        self.assertEqual(self.game.material_total(0), 7)
-        self.assertEqual(self.game.unallocated_materials, 11)
+        self.assertEqual(self.game.territories["Brazil"].materials, 1)
+        self.assertEqual(self.game.material_total(0), 4)
+        self.assertEqual(self.game.unallocated_materials, 17)
 
     def test_income_counts_each_territory_including_remainder(self):
         game = self.game
@@ -1021,6 +1185,51 @@ class MaterialsTests(unittest.TestCase):
         self.assertIsNone(game.target)
 
 
+class HospitalTests(unittest.TestCase):
+    def setUp(self):
+        self.game = main.RiskGame(2)
+        for territory in self.game.territories.values():
+            territory.owner = 1
+            territory.materials = 0
+        self.land = self.game.territories["Japan"]
+        self.land.owner = 0
+        self.game.phase = "reinforce"
+
+    def test_purchase_requires_owned_selection_local_materials_and_reinforcement(self):
+        game = self.game
+        self.land.materials = 23
+        game.territories["Mariana Trench"].materials = 100
+        game.buy_hospital()
+        self.assertIn("Select an owned", game.logs[-1])
+        game.selected = "Kamchatka"
+        game.buy_hospital()
+        self.assertIn("Select an owned", game.logs[-1])
+        game.selected = self.land.name
+        game.buy_hospital()
+        self.assertEqual((self.land.hospitals, self.land.materials), (0, 23))
+        self.assertIn("Not enough local", game.logs[-1])
+        self.land.materials = 48
+        game.buy_hospital()
+        game.buy_hospital()
+        self.assertEqual((self.land.hospitals, self.land.materials), (2, 0))
+        self.assertEqual(game.territories["Mariana Trench"].materials, 100)
+        game.phase = "attack"
+        game.buy_hospital()
+        self.assertEqual(self.land.hospitals, 2)
+        self.assertIn("only be built during reinforcement", game.logs[-1])
+
+    def test_hospital_remains_on_capture(self):
+        game = self.game
+        target = game.territories["Kamchatka"]
+        self.land.troops = troops(tank=8)
+        target.troops = troops(tank=1)
+        target.hospitals = 1
+        game.phase, game.selected, game.target = "attack", self.land.name, target.name
+        with patch.object(main.random, "randint", side_effect=[6] * 3 + [1] * 3):
+            game.roll_attack()
+        self.assertEqual((target.owner, target.hospitals), (0, 1))
+
+
 class FactoryTests(unittest.TestCase):
     def setUp(self):
         self.game = main.RiskGame(2)
@@ -1054,19 +1263,27 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual(self.land.factories, 2)
         self.assertIn("only be built during reinforcement", game.logs[-1])
 
-    def test_production_is_local_stacks_and_does_not_reduce_bonus(self):
+    def test_production_is_allocatable_stacks_and_does_not_reduce_bonus(self):
         game = self.game
         self.land.factories, self.ocean.factories = 2, 1
         enemy = game.territories["Kamchatka"]
         enemy.factories = 4
+        remote = game.territories["Brazil"]
+        remote.owner = 0
         game.begin_turn()
-        self.assertEqual((self.land.materials, self.ocean.materials, enemy.materials), (3, 2, 0))
-        self.assertEqual(game.unallocated_materials, 7)
-        self.assertTrue(any("5 local materials and 7 bonus materials" in line for line in game.logs))
+        self.assertEqual((self.land.materials, self.ocean.materials, remote.materials, enemy.materials),
+                         (1, 1, 1, 0))
+        self.assertEqual(game.unallocated_materials, 12)
+        self.assertTrue(any("3 local materials and 12 bonus materials" in line for line in game.logs))
+        game.select(remote.name)
+        game.allocate_materials(6)
+        self.assertEqual(remote.materials, 7)
         game.select(self.land.name)
-        game.allocate_materials(7)
+        game.allocate_materials(6)
+        self.assertEqual(game.phase, "reinforce")
         game.begin_turn()
-        self.assertEqual((self.land.materials, self.ocean.materials), (13, 4))
+        self.assertEqual((self.land.materials, self.ocean.materials, remote.materials), (8, 2, 8))
+        self.assertEqual(game.unallocated_materials, 12)
 
     def test_capture_transfers_factory_and_its_production(self):
         game = self.game
@@ -1079,7 +1296,8 @@ class FactoryTests(unittest.TestCase):
             game.roll_attack()
         self.assertEqual((target.owner, target.factories), (0, 2))
         game.begin_turn()
-        self.assertEqual(target.materials, 3)
+        self.assertEqual(target.materials, 1)
+        self.assertEqual(game.unallocated_materials, 10)
 
 
 class SupplyDepotTests(unittest.TestCase):
@@ -2230,6 +2448,160 @@ class InfantryTests(unittest.TestCase):
         roll.assert_not_called()
         self.assertEqual(self.defender.owner, 0)
         self.assertEqual(self.defender.troops, troops(fighter_plane=1))
+
+    def test_hospital_saves_trapped_defender_with_choice_of_distant_land(self):
+        game = self.game
+        self.source.troops = troops(fighter_plane=2)
+        self.defender.troops = troops(infantry=2)
+        self.defender.hospitals = 1
+        for name in self.defender.neighbors:
+            game.territories[name].owner = 0
+        destination = game.territories["Brazil"]
+        other = game.territories["Egypt"]
+        ocean = game.territories["Hawaii"]
+        ocean.owner = 1
+        game.roll_attack()
+        self.assertEqual(game.phase, "retreat")
+        self.assertIn(destination.name, game.pending_retreat["destinations"])
+        self.assertIn(other.name, game.pending_retreat["destinations"])
+        self.assertNotIn(ocean.name, game.pending_retreat["destinations"])
+        before = destination.troops["infantry"]
+        game.select(destination.name)
+        self.assertEqual(destination.troops["infantry"], before + 2)
+        self.assertEqual((self.defender.owner, self.defender.hospitals), (0, 1))
+
+    def test_hospital_does_not_save_trapped_attacker(self):
+        game = self.game
+        self.source.troops = troops(infantry=2)
+        self.source.hospitals = 1
+        self.defender.troops = troops(fighter_plane=1)
+        destination = game.territories["Brazil"]
+        destination.owner = 0
+        before = destination.troops["infantry"]
+        game.roll_attack()
+        self.assertEqual(game.phase, "attack")
+        self.assertEqual(destination.troops["infantry"], before)
+        self.assertEqual(self.source.troops, troops(infantry=1))
+        self.assertEqual(self.defender.owner, 1)
+
+    def test_hospital_does_not_prevent_bomber_bonus_losses(self):
+        game = self.game
+        self.source.troops = troops(bomber=2)
+        self.defender.troops = troops(tank=1, infantry=2)
+        self.defender.hospitals = 1
+        for name in self.defender.neighbors:
+            game.territories[name].owner = 0
+        destination = game.territories["Brazil"]
+        before = destination.troops["infantry"]
+        with patch.object(main.random, "randint", side_effect=[6] * 7 + [1] * 3):
+            game.roll_attack()
+        self.assertEqual(game.pending_retreat["count"], 1)
+        game.select(destination.name)
+        self.assertEqual(destination.troops["infantry"], before + 1)
+        self.assertEqual(self.defender.troops, troops(bomber=1))
+
+    def test_hospital_evacuates_defenders_losing_duels_before_capture(self):
+        game = self.game
+        self.source.troops = troops(tank=3)
+        self.defender.troops = troops(infantry=2)
+        self.defender.hospitals = 1
+        destination = game.territories["Yakutsk"]
+        before = destination.troops["infantry"]
+        with patch.object(main.random, "randint", side_effect=[6, 6, 6, 1] * 2):
+            game.roll_attack()
+        self.assertEqual(game.phase, "retreat")
+        self.assertEqual(game.pending_retreat["count"], 2)
+        self.assertEqual(self.defender.owner, 1)
+        self.assertIn(destination.name, game.pending_retreat["destinations"])
+        self.assertTrue(any("0 attackers and 0 defenders lost" in line for line in game.logs))
+        game.select(destination.name)
+        self.assertEqual(destination.troops["infantry"], before + 2)
+        self.assertEqual(self.defender.owner, 0)
+        self.assertEqual(self.defender.troops, troops(tank=2))
+
+    def test_hospital_evacuates_losing_infantry_while_unmatched_remain(self):
+        game = self.game
+        self.source.troops = troops(tank=2, fighter_plane=1)
+        self.defender.troops = troops(infantry=2)
+        self.defender.hospitals = 1
+        for name in self.defender.neighbors:
+            game.territories[name].owner = 0
+        destination = game.territories["Brazil"]
+        before = destination.troops["infantry"]
+        with patch.object(main.random, "randint", side_effect=[6, 6, 6, 1]):
+            game.roll_attack()
+        self.assertEqual(game.pending_retreat["count"], 1)
+        game.select(destination.name)
+        self.assertEqual(destination.troops["infantry"], before + 1)
+        self.assertEqual(self.defender.owner, 1)
+        self.assertEqual(self.defender.troops, troops(infantry=1))
+
+    def test_hospital_evacuates_losing_infantry_to_distant_land(self):
+        game = self.game
+        self.source.troops = troops(tank=2)
+        self.defender.troops = troops(infantry=1)
+        self.defender.hospitals = 1
+        for name in self.defender.neighbors:
+            game.territories[name].owner = 0
+        destination = game.territories["Brazil"]
+        before = destination.troops["infantry"]
+        with patch.object(main.random, "randint", side_effect=[6, 6, 6, 1]):
+            game.roll_attack()
+        self.assertIn(destination.name, game.pending_retreat["destinations"])
+        game.select(destination.name)
+        self.assertEqual(destination.troops["infantry"], before + 1)
+        self.assertEqual(self.defender.owner, 0)
+
+    def test_losing_infantry_die_without_hospital_or_available_retreat(self):
+        for hospital in (0, 1):
+            with self.subTest(hospital=hospital):
+                game = main.RiskGame(2)
+                for territory in game.territories.values():
+                    territory.owner = 0
+                source, defender = game.territories["Japan"], game.territories["Kamchatka"]
+                source.troops, defender.troops = troops(tank=2), troops(infantry=1)
+                defender.owner, defender.hospitals = 1, hospital
+                game.phase, game.selected, game.target = "attack", source.name, defender.name
+                with patch.object(main.random, "randint", side_effect=[6, 6, 6, 1]):
+                    game.roll_attack()
+                self.assertEqual((defender.owner, defender.troops["infantry"]), (0, 0))
+                self.assertIsNone(game.pending_retreat)
+
+    def test_hospital_does_not_evacuate_attacking_infantry_losing_duel(self):
+        game = self.game
+        self.source.troops = troops(infantry=2)
+        self.source.hospitals = 1
+        self.defender.troops = troops(tank=1)
+        destination = game.territories["Brazil"]
+        destination.owner = 0
+        before = destination.troops["infantry"]
+        with patch.object(main.random, "randint", side_effect=[1, 6, 6, 6]):
+            game.roll_attack()
+        self.assertEqual(self.source.troops, troops(infantry=1))
+        self.assertEqual(destination.troops["infantry"], before)
+        self.assertIsNone(game.pending_retreat)
+
+    def test_hospital_keeps_adjacent_retreat_preferred(self):
+        self.source.troops = troops(fighter_plane=2)
+        self.defender.troops = troops(infantry=2)
+        self.defender.hospitals = 1
+        self.game.roll_attack()
+        self.assertIn("Yakutsk", self.game.pending_retreat["destinations"])
+        self.assertNotIn("Brazil", self.game.pending_retreat["destinations"])
+
+    def test_hospital_cannot_save_infantry_without_another_friendly_land(self):
+        game = self.game
+        self.source.troops = troops(fighter_plane=2)
+        self.defender.troops = troops(infantry=2)
+        self.defender.hospitals = 1
+        for territory in game.territories.values():
+            territory.owner = 0
+        self.defender.owner = 1
+        game.territories["Hawaii"].owner = 1
+        game.roll_attack()
+        self.assertEqual(self.defender.owner, 0)
+        self.assertEqual(self.defender.troops, troops(fighter_plane=1))
+        self.assertTrue(any("could not retreat and were lost" in line for line in game.logs))
 
     def test_defending_infantry_rolls_one_die_against_tank(self):
         self.source.troops = troops(tank=2)

@@ -11,6 +11,7 @@ import pygame
 WIDTH, HEIGHT = 1540, 820
 MAP_RECT = pygame.Rect(28, 82, 1070, 700)
 PANEL_RECT = pygame.Rect(1120, 24, 306, 772)
+TURN_POPUP_RECT = pygame.Rect(WIDTH // 2 - 230, HEIGHT // 2 - 95, 460, 190)
 MAP_LONGITUDE_INSET = 18
 MAP_LATITUDE_TOP = 82
 MAP_LATITUDE_OFFSET = 118
@@ -23,6 +24,12 @@ TEXT = (235, 241, 249)
 MUTED = (145, 161, 181)
 ACCENT = (95, 220, 184)
 CONNECTION_COLOR = (174, 197, 205)
+SPECIAL_LAND_LINKS = frozenset({
+    frozenset(("Argentina", "Antarctic Peninsula")),
+    frozenset(("Wilkes Land", "Eastern Australia")),
+    frozenset(("South Africa", "Enderby Land")),
+    frozenset(("North Africa", "Brazil")),
+})
 MAP_ART = None
 MAP_VIEW_CACHE_KEY = None
 MAP_VIEW_CACHE = None
@@ -80,6 +87,8 @@ AIR_TYPES = ("fighter plane", "bomber")
 AIR_CAPACITY_PER_CARRIER = 3
 SUPPLY_DEPOT_COST = 24
 FACTORY_COST = 30
+FACTORY_PRODUCTION = 2
+HOSPITAL_COST = 24
 SUBMARINE_LIMIT = 2
 TROOP_LIMITS = {
     "tank": 8, "battleship": 6, "fighter plane": 5, "bomber": 4,
@@ -250,7 +259,7 @@ def load_countries():
 
 @lru_cache(maxsize=1)
 def territory_shapes():
-    territories = build_territories()
+    territories = build_base_territories()
     def region(continent):
         return "Eurasia and Australia" if continent in ("Europe", "Asia", "Australia") else continent
 
@@ -401,6 +410,7 @@ class Territory:
     ferries_moved: int = 0
     supply_depots: int = 0
     factories: int = 0
+    hospitals: int = 0
 
     @property
     def armies(self):
@@ -441,7 +451,7 @@ class Territory:
         return max(0, self.troops["aircraft carrier"] - required)
 
 
-def build_territories():
+def build_base_territories():
     rows = [
         ("Alaska", "North America", -150, 64, "Northwest Territory Alberta Kamchatka Hawaii"),
         ("Northwest Territory", "North America", -118, 67, "Alaska Alberta Ontario Greenland"),
@@ -467,7 +477,7 @@ def build_territories():
         ("Egypt", "Africa", 30, 26, "Southern Europe North Africa East Africa Middle East"),
         ("East Africa", "Africa", 37, 0, "North Africa Egypt Congo South Africa Madagascar Middle East"),
         ("Congo", "Africa", 22, -3, "North Africa East Africa South Africa"),
-        ("South Africa", "Africa", 25, -29, "Congo East Africa Madagascar Queen Maud Land"),
+        ("South Africa", "Africa", 25, -29, "Congo East Africa Madagascar Queen Maud Land Enderby Land"),
         ("Madagascar", "Africa", 47, -20, "East Africa South Africa"),
         ("Ural", "Asia", 60, 55, "Ukraine Siberia China Afghanistan"),
         ("Siberia", "Asia", 100, 62, "Ural Yakutsk Irkutsk Mongolia China"),
@@ -489,10 +499,10 @@ def build_territories():
         ("New Guinea", "Australia", 145, -6, "Indonesia Western Australia Eastern Australia Mariana Trench Tonga Trench"),
         ("Western Australia", "Australia", 120, -25, "Indonesia New Guinea Eastern Australia"),
         ("Eastern Australia", "Australia", 145, -25, "New Guinea Western Australia Wilkes Land"),
-        ("Antarctic Peninsula", "Antarctica", -65, -72, "Queen Maud Land Argentina South Sandwich Trench"),
+        ("Antarctic Peninsula", "Antarctica", -65, -72, "Queen Maud Land Wilkes Land Argentina South Sandwich Trench"),
         ("Queen Maud Land", "Antarctica", 0, -72, "Antarctic Peninsula Enderby Land South Africa"),
-        ("Enderby Land", "Antarctica", 50, -72, "Queen Maud Land Wilkes Land"),
-        ("Wilkes Land", "Antarctica", 120, -72, "Enderby Land Eastern Australia Tonga Trench"),
+        ("Enderby Land", "Antarctica", 50, -72, "Queen Maud Land Wilkes Land South Africa"),
+        ("Wilkes Land", "Antarctica", 120, -72, "Enderby Land Antarctic Peninsula Eastern Australia Tonga Trench"),
     ]
     territory_names = sorted((row[0] for row in rows), key=len, reverse=True)
 
@@ -515,6 +525,39 @@ def build_territories():
             name, continent,
             project_coordinates(x, y),
             parse_neighbors(neighbor_names)
+        )
+    return territories
+
+
+@lru_cache(maxsize=1)
+def land_border_links():
+    territories = build_base_territories()
+    shapes = territory_shapes()
+    links = set()
+    for territory in territories.values():
+        if territory.is_ocean:
+            continue
+        shape = shapes[territory.name][0]
+        for name in territory.neighbors:
+            if territories[name].is_ocean:
+                continue
+            neighbor_shape = shapes[name][0]
+            if (territory.name == "Iceland" or name == "Iceland"
+                    or frozenset((territory.name, name)) in SPECIAL_LAND_LINKS or any(
+                   shape.overlap_area(neighbor_shape, offset)
+                   for offset in ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)))):
+                links.add(frozenset((territory.name, name)))
+    return frozenset(links)
+
+
+def build_territories():
+    territories = build_base_territories()
+    borders = land_border_links()
+    for territory in territories.values():
+        territory.neighbors = tuple(
+            name for name in territory.neighbors
+            if territory.is_ocean or territories[name].is_ocean
+            or frozenset((territory.name, name)) in borders
         )
     return territories
 
@@ -560,6 +603,7 @@ class RiskGame:
         self.pending_ferry_cargo = None
         self.ferry_cargo_amount = 0
         self.ferry_cargo_next_phase = None
+        self.turn_handoff = False
 
     def owned_count(self, player):
         return sum(t.owner == player for t in self.territories.values())
@@ -586,6 +630,7 @@ class RiskGame:
             else:
                 self.player = 0
                 self.begin_turn()
+            self.turn_handoff = True
             return
         for offset in range(1, self.player_count + 1):
             candidate = (self.player + offset) % self.player_count
@@ -593,6 +638,7 @@ class RiskGame:
                 self.player = candidate
                 break
         self.begin_turn()
+        self.turn_handoff = True
 
     def begin_turn(self):
         self.phase = "reinforce"
@@ -606,11 +652,11 @@ class RiskGame:
         )
         owned = self.owned(self.player)
         for territory in owned:
-            territory.materials += 1 + territory.factories
+            territory.materials += 1
             territory.ferries_moved = 0
-        extra = max(0, 9 - len(owned)) + bonus
-        local_income = sum(1 + territory.factories for territory in owned)
-        self.log(f"{self.players[self.player]}: {local_income} local materials and {extra} bonus materials.")
+        factory_income = FACTORY_PRODUCTION * sum(territory.factories for territory in owned)
+        extra = max(0, 9 - len(owned)) + bonus + factory_income
+        self.log(f"{self.players[self.player]}: {len(owned)} local materials and {extra} bonus materials.")
         if extra:
             self.start_allocation(self.player, extra, "reinforce")
 
@@ -739,6 +785,9 @@ class RiskGame:
 
     def buy_factory(self):
         self.buy_infrastructure("factory", "factories", FACTORY_COST)
+
+    def buy_hospital(self):
+        self.buy_infrastructure("hospital", "hospitals", HOSPITAL_COST)
 
     def buy_infrastructure(self, label, attribute, cost):
         if self.phase != "reinforce":
@@ -1031,6 +1080,7 @@ class RiskGame:
         self.last_roll = []
         losses = [0, 0]
         bombing_wins = 0
+        hospital_evacuations = 0
         for attacking, defending in pairs:
             while attackers[attacking] and defenders[defending]:
                 attackers[attacking] -= 1
@@ -1046,7 +1096,10 @@ class RiskGame:
                 attacker_wins = sum(attack_roll) > sum(defense_roll)
                 if attacker_wins:
                     defender.troops[defending] -= 1
-                    losses[1] += 1
+                    if defending == "infantry" and defender.hospitals:
+                        hospital_evacuations += 1
+                    else:
+                        losses[1] += 1
                     if attacking == "bomber" and defending == "tank":
                         bombing_wins += 1
                 else:
@@ -1070,6 +1123,7 @@ class RiskGame:
             defender.troops["infantry"] -= bombed
             defenders["infantry"] = min(defenders["infantry"], defender.troops["infantry"])
             losses[1] += bombed
+        defender.troops["infantry"] += hospital_evacuations
         self.log(f"Battle: {losses[0]} attackers and {losses[1]} defenders lost.")
         if bombed:
             self.log(f"Bombers eliminated {bombed} infantry after the duels.")
@@ -1089,26 +1143,33 @@ class RiskGame:
             "submarines_checked": False,
             "carriers_checked": False,
         }
-        if (self.naval_battle is not None
-                and not any(committed[kind] for kind in ("tank", "infantry", "fighter plane", "bomber"))):
-            self.pending_battle = None
-            self.log("No land or air attackers remain; the battleships must withdraw.")
-            self.end_naval_battle()
-            return
+        retreating_defenders = hospital_evacuations
         if (defenders["infantry"] and not committed["tank"]
-                and sum(count for kind, count in committed.items() if kind not in SUPPORT_TYPES)):
-            if self.start_retreat(defender, defenders["infantry"]):
-                return
+                and sum(count for kind, count in committed.items() if kind not in SUPPORT_TYPES)
+                and (self.naval_battle is None
+                     or any(committed[kind] for kind in ("tank", "infantry", "fighter plane", "bomber")))):
+            retreating_defenders += defenders["infantry"]
+        if retreating_defenders and self.start_retreat(defender, retreating_defenders):
+            return
         self.finish_battle()
 
     def start_retreat(self, territory, count, kind="infantry"):
+        def eligible(candidates):
+            return [
+                name for name in candidates
+                if name != territory.name and self.territories[name].owner == territory.owner
+                and self.territories[name].allows(kind)
+                and self.territories[name].room_for(kind, count)
+            ]
+
         candidates = territory.neighbors if kind == "infantry" else self.territories
-        destinations = [
-            name for name in candidates
-            if name != territory.name and self.territories[name].owner == territory.owner
-            and self.territories[name].allows(kind)
-            and self.territories[name].room_for(kind, count)
-        ]
+        destinations = eligible(candidates)
+        if (kind == "infantry" and territory.hospitals and not destinations
+                and self.pending_battle is not None
+                and territory.name == self.pending_battle["defender"]):
+            destinations = eligible(self.territories)
+            if destinations:
+                self.log(f"The hospital in {territory.name} enables a distant infantry retreat.")
         if kind in SUPPORT_TYPES:
             destinations = [
                 name for name in destinations
@@ -1165,6 +1226,13 @@ class RiskGame:
         source = self.territories[battle["source"]]
         defender = self.territories[battle["defender"]]
         self.phase = "attack"
+        if (self.naval_battle is not None
+                and not any(battle["attackers"][kind]
+                            for kind in ("tank", "infantry", "fighter plane", "bomber"))):
+            self.pending_battle = None
+            self.log("No land or air attackers remain; the battleships must withdraw.")
+            self.end_naval_battle()
+            return
         surviving_attackers = sum(
             count for kind, count in battle["attackers"].items() if kind not in SUPPORT_TYPES
         )
@@ -1597,17 +1665,21 @@ def draw_infrastructure_panel(surface, game, buttons):
     text(surface, "INFRASTRUCTURE", (PANEL_RECT.x + 20, PANEL_RECT.y + 19), 22, ACCENT)
     text(surface, "Supply depot: 24 materials, +1 troop limits",
          (PANEL_RECT.x + 20, PANEL_RECT.y + 55), 17, MUTED)
-    text(surface, "Factory: 30 materials, +1 production",
+    text(surface, "Factory: 30 materials, +2 allocatable",
          (PANEL_RECT.x + 20, PANEL_RECT.y + 77), 17, MUTED)
+    text(surface, "Hospital: 24, defensive infantry evacuation",
+         (PANEL_RECT.x + 20, PANEL_RECT.y + 99), 16, MUTED)
     text(surface, "SELECTED TERRITORY", (PANEL_RECT.x + 20, PANEL_RECT.y + 116), 14, MUTED)
     text(surface, game.selected or "None", (PANEL_RECT.x + 20, PANEL_RECT.y + 140), 20, TEXT)
     text(surface, f"{game.phase.upper()} PHASE", (PANEL_RECT.x + 20, PANEL_RECT.y + 180), 15, MUTED)
     draw_materials_and_continents(surface, game)
     territory = game.territories[game.selected] if game.selected else None
     text(surface, f"Supply depots: {territory.supply_depots if territory else '-'}",
-         (PANEL_RECT.x + 20, PANEL_RECT.y + 520), 17, TEXT)
+         (PANEL_RECT.x + 20, PANEL_RECT.y + 510), 17, TEXT)
     text(surface, f"Factories: {territory.factories if territory else '-'}",
-         (PANEL_RECT.x + 20, PANEL_RECT.y + 545), 17, TEXT)
+         (PANEL_RECT.x + 20, PANEL_RECT.y + 530), 17, TEXT)
+    text(surface, f"Hospitals: {territory.hospitals if territory else '-'}",
+         (PANEL_RECT.x + 20, PANEL_RECT.y + 550), 17, TEXT)
     text(surface, f"Local materials: {territory.materials if territory else '-'}",
          (PANEL_RECT.x + 20, PANEL_RECT.y + 570), 17, TEXT)
     instruction = ("Build during reinforcement." if game.phase != "reinforce" else
@@ -1615,7 +1687,7 @@ def draw_infrastructure_panel(surface, game, buttons):
                    "Insufficient local materials." if territory.materials < SUPPLY_DEPOT_COST else
                    "Check costs above.")
     text(surface, instruction,
-         (PANEL_RECT.x + 20, PANEL_RECT.y + 610), 15, MUTED)
+         (PANEL_RECT.x + 20, PANEL_RECT.y + 595), 15, MUTED)
     draw_button(surface, buttons["buy_depot"], "BUILD SUPPLY DEPOT",
                 game.phase == "reinforce" and territory is not None and territory.owner == game.player
                 and territory.materials >= SUPPLY_DEPOT_COST,
@@ -1623,6 +1695,10 @@ def draw_infrastructure_panel(surface, game, buttons):
     draw_button(surface, buttons["buy_factory"], "BUILD FACTORY",
                 game.phase == "reinforce" and territory is not None and territory.owner == game.player
                 and territory.materials >= FACTORY_COST,
+                accent=True, small=True)
+    draw_button(surface, buttons["buy_hospital"], "BUILD HOSPITAL",
+                game.phase == "reinforce" and territory is not None and territory.owner == game.player
+                and territory.materials >= HOSPITAL_COST,
                 accent=True, small=True)
     text(surface, "Switch to Troops for other controls.",
          (PANEL_RECT.x + 20, PANEL_RECT.y + 720), 15, MUTED)
@@ -1635,6 +1711,20 @@ def draw_panel_tabs(surface, buttons, panel_view):
         pygame.draw.rect(surface, (74, 103, 126), rect, 1, border_radius=5)
         label_image = pygame.font.Font(None, 15).render(label, True, TEXT)
         surface.blit(label_image, label_image.get_rect(center=rect.center))
+
+
+def draw_turn_popup(surface, game):
+    overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+    overlay.fill((5, 10, 18, 185))
+    surface.blit(overlay, (0, 0))
+    pygame.draw.rect(surface, PANEL, TURN_POPUP_RECT, border_radius=18)
+    pygame.draw.rect(surface, ACCENT, TURN_POPUP_RECT, 2, border_radius=18)
+    title = pygame.font.Font(None, 42).render(
+        f"{game.players[game.player]}'s turn", True, PLAYER_COLORS[game.player]
+    )
+    surface.blit(title, title.get_rect(center=(TURN_POPUP_RECT.centerx, TURN_POPUP_RECT.y + 65)))
+    prompt = pygame.font.Font(None, 24).render("Click here to continue", True, TEXT)
+    surface.blit(prompt, prompt.get_rect(center=(TURN_POPUP_RECT.centerx, TURN_POPUP_RECT.y + 125)))
 
 
 def draw_board(surface, game, buttons, mouse_pos, zoom=1.0, offset=(0, 0), panel_view="troops"):
@@ -1697,6 +1787,7 @@ def draw_board(surface, game, buttons, mouse_pos, zoom=1.0, offset=(0, 0), panel
             f"Materials: {territory.materials}",
             f"Supply depots: {territory.supply_depots}",
             f"Factories: {territory.factories}",
+            f"Hospitals: {territory.hospitals}",
             "  ".join(f"{kind.title()}: {territory.troops[kind]}" for kind in TROOP_ORDER[:3]),
             "  ".join(f"{kind.title()}: {territory.troops[kind]}" for kind in TROOP_ORDER[3:6]),
             f"Aircraft carriers: {territory.troops['aircraft carrier']}  Ferries: {territory.troops['materials ferry']}",
@@ -1734,8 +1825,9 @@ def make_buttons():
         ],
         "end_reinforce": pygame.Rect(x, PANEL_RECT.y + 720, 270, 32),
         "buy": pygame.Rect(x, PANEL_RECT.y + 665, 130, 30),
-        "buy_depot": pygame.Rect(x, PANEL_RECT.y + 645, 270, 32),
-        "buy_factory": pygame.Rect(x, PANEL_RECT.y + 682, 270, 32),
+        "buy_depot": pygame.Rect(x, PANEL_RECT.y + 620, 270, 29),
+        "buy_factory": pygame.Rect(x, PANEL_RECT.y + 653, 270, 29),
+        "buy_hospital": pygame.Rect(x, PANEL_RECT.y + 686, 270, 29),
         "transfer": pygame.Rect(x + 140, PANEL_RECT.y + 665, 130, 30),
         "material_amount": [(label, pygame.Rect(x + i * 70, PANEL_RECT.y + 651, 64, 32))
                             for i, label in enumerate(("+1", "+10", "ALL"))],
@@ -1777,15 +1869,25 @@ def main():
             menu_buttons = draw_menu(screen)
         else:
             draw_board(screen, game, buttons, mouse_pos, zoom, map_offset, panel_view)
+            if game.turn_handoff:
+                draw_turn_popup(screen, game)
         pygame.display.flip()
 
+        popup_shown = game is not None and game.turn_handoff
+        popup_dismissed = False
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 running = False
+            elif event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+                running = False
+            elif game is not None and (game.turn_handoff or popup_dismissed):
+                pan_position = None
+                if (game.turn_handoff and popup_shown and event.type == pygame.MOUSEBUTTONDOWN
+                        and event.button == 1 and TURN_POPUP_RECT.collidepoint(event.pos)):
+                    game.turn_handoff = False
+                    popup_dismissed = True
             elif event.type == pygame.KEYDOWN:
-                if event.key == pygame.K_ESCAPE:
-                    running = False
-                elif event.key == pygame.K_r and game is not None and game.phase == "game_over":
+                if event.key == pygame.K_r and game is not None and game.phase == "game_over":
                     game = None
                     panel_view = "troops"
                 elif event.key in (pygame.K_0, pygame.K_KP0):
@@ -1847,6 +1949,8 @@ def main():
                             game.buy_supply_depot()
                         elif buttons["buy_factory"].collidepoint(event.pos):
                             game.buy_factory()
+                        elif buttons["buy_hospital"].collidepoint(event.pos):
+                            game.buy_hospital()
                         continue
                     if game.phase in ("allocate", "transfer"):
                         phase = game.phase

@@ -5,6 +5,8 @@ Run the game with `python main.py` after installing the dependencies from
 Use the tabs at the right edge to switch between the troop controls and an
 infrastructure view showing player material totals and continent bonuses.
 Return to **Troops** to use the game controls.
+Between turns, click the next player's popup to continue. The popup also
+appears when starting-army placement passes to another player.
 
 ## Infrastructure
 
@@ -14,18 +16,27 @@ increases that territory's limit for each limited troop type by one; already
 unlimited infantry and materials ferries remain unlimited. Multiple depots
 stack. Depots remain in the territory when it is captured.
 
-Build a factory for 30 local materials to increase that territory's production
-by one material per turn. Factories stack and remain with the territory when
-captured. Their production is additional to the minimum-income bonus.
+Build a factory for 30 local materials. Each factory produces two materials
+per turn, allocated to any owned territories like continent bonuses.
+Factories stack and remain with the territory when captured. Their production
+is additional to the minimum-income bonus.
+
+Build a hospital for 24 local materials. Defending infantry who lose a duel
+evacuate instead of being eliminated. When defending infantry retreat or
+evacuate from a hospital territory and have no adjacent friendly land
+territory, their owner can send them to any other friendly land territory
+instead. If none exists, they are lost. Hospitals do not protect attacking
+infantry or prevent bomber bonus casualties. Hospitals stay in a captured
+territory; additional hospitals have no extra effect.
 
 ## Materials and troops
 
-At the start of each turn, each owned territory produces one material plus
-one per factory, stored there. The player distributes any extra materials
-needed to reach the minimum of nine, plus bonuses for fully controlled
-continents, among their territories of choice. Select a territory and use
-**+1**, **+10**, or **All** until the bonus is allocated. Unspent materials
-remain in their territories.
+At the start of each turn, each owned territory produces one material stored
+there. The player distributes factory production, any extra materials needed
+to reach the minimum of nine, and bonuses for fully controlled continents
+among their territories of choice. Select a territory and use **+1**, **+10**,
+or **All** until the bonus is allocated. Unspent materials remain in their
+territories.
 
 During reinforcement, select an owned territory and a troop type, then press
 **Buy**. Purchases use only that territory's materials. To move materials,
@@ -62,11 +73,15 @@ Ocean territories are Hawaii and the three trenches; all other territories are l
 Hawaii remains part of North America for continent bonuses.
 Land territory borders follow the coastlines; the four ocean territories
 appear as separate hexagonal regions. Click a colored region or its troop
-marker to select it. Existing attack and fortification connections remain
-unchanged, including connections across water. Lines connect adjacent
-territories; lines ending at opposite map edges continue across the map seam.
-Tonga Trench connects to Peru and Wilkes Land, and Hawaii connects to the
-Western United States.
+marker to select it. Land-to-land connections require the rendered territories
+to share a border, except that Iceland retains its original connections and
+Argentina connects to Antarctic Peninsula, Wilkes Land to Eastern Australia,
+South Africa to Enderby Land, and North Africa to Brazil. These connections
+also govern transfers, fortification, and infantry retreats. Ocean connections
+are unchanged. Lines connect adjacent territories; lines ending at opposite map
+edges continue across the map seam.
+Tonga Trench connects to Peru and Wilkes Land, Hawaii connects to the
+Western United States, and Wilkes Land connects to Antarctic Peninsula.
 Troop and terrain restrictions still determine which attacks are possible.
 Hover over a territory to see its terrain and troop counts. Initial setup
 uses free tanks on land and free battleships in the ocean.
@@ -102,9 +117,10 @@ ties favor the defender. The losing troop is removed.
 After the duels, unmatched infantry facing surviving enemies with no tanks
 must retreat. Their owner chooses an adjacent friendly land territory
 for all of those infantry. If none is available, the infantry are lost without
-rolling. Defending infantry retreat first; attacking infantry do not retreat
-if the enemy territory is empty, and can capture it. The attacking garrison
-does not participate or retreat.
+rolling unless the defending territory has a hospital, which permits a retreat to a
+nonadjacent friendly land territory. Defending infantry retreat first;
+attacking infantry do not retreat if the enemy territory is empty, and can
+capture it. The attacking garrison does not participate or retreat.
 
 Defending bombers do not fight. Once all other defenders have been defeated
 or retreated, surviving attackers force the bombers to retreat to any other
