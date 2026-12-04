@@ -31,12 +31,15 @@ territory; additional hospitals have no extra effect.
 
 ## Materials and troops
 
-At the start of each turn, each owned territory produces one material stored
-there. The player distributes factory production, any extra materials needed
-to reach the minimum of nine, and bonuses for fully controlled continents
-among their territories of choice. Select a territory and use **+1**, **+10**,
-or **All** until the bonus is allocated. Unspent materials remain in their
-territories.
+At the start of each turn, each owned land territory produces one **wood**, one
+**stone**, and one **grain**. Owned ocean territories (Hawaii and the trenches)
+do not produce directly; instead, each one adds +1 wood, +1 stone, and +1 grain
+to every adjacent owned land territory. Costs use the combined local total in
+any mix of those types. The player distributes factory production, any extra
+materials needed to reach the minimum of nine, and bonuses for fully controlled
+continents among their territories of choice. Select a territory and use **+1**,
+**+10**, or **All** until the bonus is allocated. Unspent materials remain in
+their territories.
 
 During reinforcement, select an owned territory and a troop type, then press
 **Buy**. Purchases use only that territory's materials. To move materials,
@@ -147,8 +150,9 @@ excess aircraft stay in the source. Fighter planes and bombers can
 capture and hold territories by themselves.
 
 During fortification, select two adjacent owned territories, choose a troop
-type and a count, and press **Fortify**. Troops must be allowed in their
-destination, and at least one troop must remain in the source.
+type and a count, and press **Fortify**. You can fortify repeatedly in the
+same fortification phase until you choose to end your turn. Troops must be
+allowed in their destination, and at least one troop must remain in the source.
 
 Materials ferries do not fight, hold or capture territory, or use aircraft
 carrier spaces. When a territory is captured, its defending ferries are

@@ -412,8 +412,8 @@ class BoardRenderingTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 main.main()
         self.assertEqual(game.phase, "reinforce")
-        self.assertEqual(first.materials, 3)
-        self.assertEqual(second.materials, 8)
+        self.assertEqual(first.materials, 7)
+        self.assertEqual(second.materials, 10)
         self.assertEqual(second.troops["tank"], before + 1)
 
     def test_ferry_relocation_through_game_loop(self):
@@ -972,16 +972,16 @@ class MaterialsTests(unittest.TestCase):
 
     def test_income_uses_territory_minimum_and_continent_bonus(self):
         self.game.begin_turn()
-        self.assertEqual(self.game.material_total(0), 4)
-        self.assertTrue(all(t.materials == 1 for t in self.game.owned(0)))
+        self.assertEqual(self.game.material_total(0), 12)
+        self.assertTrue(all(t.materials == 3 for t in self.game.owned(0)))
         self.assertEqual(self.game.unallocated_materials, 11)
         self.assertEqual(self.game.phase, "allocate")
 
     def test_factory_income_does_not_reduce_minimum_or_continent_bonus(self):
         self.game.territories["Brazil"].factories = 3
         self.game.begin_turn()
-        self.assertEqual(self.game.territories["Brazil"].materials, 1)
-        self.assertEqual(self.game.material_total(0), 4)
+        self.assertEqual(self.game.territories["Brazil"].materials, 3)
+        self.assertEqual(self.game.material_total(0), 12)
         self.assertEqual(self.game.unallocated_materials, 17)
 
     def test_income_counts_each_territory_including_remainder(self):
@@ -991,7 +991,7 @@ class MaterialsTests(unittest.TestCase):
         for territory in list(game.territories.values())[:11]:
             territory.owner = 0
         game.begin_turn()
-        self.assertEqual(game.material_total(0), 11)
+        self.assertEqual(game.material_total(0), 33)
         self.assertEqual(game.phase, "reinforce")
 
     def test_continent_bonuses_are_tripled(self):
@@ -1010,29 +1010,41 @@ class MaterialsTests(unittest.TestCase):
         self.assertIsNone(game.selected)
         game.select(owned.name)
         game.allocate_materials(11)
-        self.assertEqual(owned.materials, 12)
+        self.assertEqual(owned.materials, 14)
         game.select(owned.name)
         self.assertEqual(owned.armies, initial_armies)
         game.buy_troop()
         self.assertEqual(owned.armies, initial_armies + 1)
-        self.assertEqual(game.material_total(0), 12)
+        self.assertEqual(game.material_total(0), 20)
         game.end_reinforcement()
         self.assertEqual(game.phase, "attack")
         self.assertIsNone(game.selected)
         game.next_player()
         self.assertEqual(game.player, 1)
-        player_one_income = max(9, game.owned_count(1)) + sum(
+        player_one_bonus_income = max(0, 9 - game.owned_count(1)) + sum(
             bonus for continent, bonus in main.CONTINENT_BONUSES.items()
             if all(t.owner == 1 for t in game.territories.values() if t.continent == continent)
         )
-        self.assertEqual(game.material_total(1) + game.unallocated_materials, player_one_income)
+        owned_oceans = {t.name for t in game.owned(1) if t.is_ocean}
+        player_one_local_income = sum(
+            3 * (1 + sum(
+                1 for name in territory.neighbors
+                if name in owned_oceans and game.territories[name].is_ocean
+            ))
+            for territory in game.owned(1)
+            if not territory.is_ocean
+        )
+        self.assertEqual(
+            game.material_total(1) + game.unallocated_materials,
+            player_one_local_income + player_one_bonus_income,
+        )
         if game.phase == "allocate":
             game.select(game.owned(1)[0].name)
             game.allocate_materials(game.unallocated_materials)
         game.end_reinforcement()
         game.next_player()
-        self.assertEqual(game.material_total(0) + game.unallocated_materials, 27)
-        self.assertEqual(game.material_total(1), player_one_income)
+        self.assertEqual(game.material_total(0) + game.unallocated_materials, 43)
+        self.assertEqual(game.material_total(1), player_one_local_income + player_one_bonus_income)
 
     def test_setup_still_uses_starting_armies(self):
         game = main.RiskGame(2)
@@ -1059,7 +1071,7 @@ class MaterialsTests(unittest.TestCase):
             game.allocate_materials(game.unallocated_materials)
         game.end_reinforcement()
         game.next_player()
-        self.assertEqual(game.material_total(0) + game.unallocated_materials, 23)
+        self.assertEqual(game.material_total(0) + game.unallocated_materials, 35)
 
     def test_allocation_can_be_split_among_any_owned_territories(self):
         game = self.game
@@ -1070,8 +1082,8 @@ class MaterialsTests(unittest.TestCase):
         game.allocate_materials(3)
         game.select("Peru")
         game.allocate_materials(100)
-        self.assertEqual(game.territories["Brazil"].materials, 4)
-        self.assertEqual(game.territories["Peru"].materials, 9)
+        self.assertEqual(game.territories["Brazil"].materials, 6)
+        self.assertEqual(game.territories["Peru"].materials, 11)
         self.assertEqual(game.phase, "reinforce")
         self.assertIsNone(game.selected)
 
@@ -1267,17 +1279,17 @@ class FactoryTests(unittest.TestCase):
         remote.owner = 0
         game.begin_turn()
         self.assertEqual((self.land.materials, self.ocean.materials, remote.materials, enemy.materials),
-                         (1, 1, 1, 0))
+                         (6, 0, 3, 0))
         self.assertEqual(game.unallocated_materials, 12)
-        self.assertTrue(any("3 local materials and 12 bonus materials" in line for line in game.logs))
+        self.assertTrue(any("9 local materials and 12 bonus materials" in line for line in game.logs))
         game.select(remote.name)
         game.allocate_materials(6)
-        self.assertEqual(remote.materials, 7)
+        self.assertEqual(remote.materials, 9)
         game.select(self.land.name)
         game.allocate_materials(6)
         self.assertEqual(game.phase, "reinforce")
         game.begin_turn()
-        self.assertEqual((self.land.materials, self.ocean.materials, remote.materials), (8, 2, 8))
+        self.assertEqual((self.land.materials, self.ocean.materials, remote.materials), (18, 0, 12))
         self.assertEqual(game.unallocated_materials, 12)
 
     def test_capture_transfers_factory_and_its_production(self):
@@ -1291,7 +1303,7 @@ class FactoryTests(unittest.TestCase):
             game.roll_attack()
         self.assertEqual((target.owner, target.factories), (0, 2))
         game.begin_turn()
-        self.assertEqual(target.materials, 1)
+        self.assertEqual(target.materials, 3)
         self.assertEqual(game.unallocated_materials, 10)
 
 
@@ -2088,7 +2100,7 @@ class TroopTests(unittest.TestCase):
         game.fortify()
         self.assertEqual(source.troops["fighter plane"], 0)
         self.assertEqual(target.troops["fighter plane"], 2)
-        self.assertEqual(game.player, 1)
+        self.assertEqual(game.player, 0)
 
 
 class BomberTests(unittest.TestCase):
@@ -2324,7 +2336,7 @@ class SubmarineTests(unittest.TestCase):
         game.fortify()
         self.assertEqual(self.target.troops["submarine"], 2)
         self.assertEqual(self.source.troops["submarine"], 1)
-        self.assertEqual(game.player, 1)
+        self.assertEqual(game.player, 0)
 
     def test_submarines_retreat_one_at_a_time_and_excess_dies(self):
         self.retreat.troops = troops(battleship=1, submarine=1)
