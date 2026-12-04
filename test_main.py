@@ -402,7 +402,7 @@ class BoardRenderingTests(unittest.TestCase):
         buttons = main.make_buttons()
         amounts = dict(buttons["material_amount"])
         positions = [(160, 520), first.pos, amounts["+10"].center, amounts["ALL"].center,
-                     first.pos, buttons["transfer"].center, second.pos, amounts["+10"].center,
+                     second.pos, buttons["transfer"].center, amounts["+10"].center,
                      dict(buttons["troop_type"])["tank"].center, buttons["buy"].center]
         events = [[pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=pos)] for pos in positions]
         events.append([pygame.event.Event(pygame.QUIT)])
@@ -412,7 +412,7 @@ class BoardRenderingTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 main.main()
         self.assertEqual(game.phase, "reinforce")
-        self.assertEqual(first.materials, 2)
+        self.assertEqual(first.materials, 3)
         self.assertEqual(second.materials, 8)
         self.assertEqual(second.troops["tank"], before + 1)
 
@@ -1094,20 +1094,16 @@ class MaterialsTests(unittest.TestCase):
         game = self.game
         game.phase = "reinforce"
         brazil, peru, venezuela = (game.territories[name] for name in ("Brazil", "Peru", "Venezuela"))
-        brazil.materials = 12
+        brazil.materials, peru.materials, venezuela.materials = 0, 12, 7
         game.select(brazil.name)
         game.begin_material_transfer()
-        game.select("Alaska")
-        self.assertIsNone(game.target)
-        game.select(peru.name)
         game.transfer_materials(7)
-        self.assertEqual((brazil.materials, peru.materials), (5, 7))
-        self.assertEqual(game.selected, peru.name)
+        self.assertEqual((brazil.materials, peru.materials, venezuela.materials), (7, 12, 0))
+        self.assertEqual(game.selected, brazil.name)
         game.begin_material_transfer()
-        game.select(venezuela.name)
         game.transfer_materials(100)
-        self.assertEqual((peru.materials, venezuela.materials), (0, 7))
-        self.assertEqual(game.material_total(0), 12)
+        self.assertEqual((brazil.materials, peru.materials, venezuela.materials), (19, 0, 0))
+        self.assertEqual(game.material_total(0), 19)
 
     def test_capture_redistributes_materials_to_former_owner(self):
         game = self.game
@@ -1173,15 +1169,14 @@ class MaterialsTests(unittest.TestCase):
     def test_invalid_transfer_does_not_reuse_previous_target(self):
         game = self.game
         game.phase = "reinforce"
-        source, target = game.territories["Brazil"], game.territories["Peru"]
-        source.materials = 5
-        game.select(source.name)
-        game.begin_material_transfer()
+        source, target, enemy = game.territories["Brazil"], game.territories["Peru"], game.territories["Alaska"]
+        source.materials, target.materials = 5, 0
         game.select(target.name)
-        game.select("Alaska")
+        game.begin_material_transfer()
+        game.select(enemy.name)
         game.transfer_materials(5)
-        self.assertEqual(source.materials, 5)
-        self.assertEqual(target.materials, 0)
+        self.assertEqual(source.materials, 0)
+        self.assertEqual(target.materials, 5)
         self.assertIsNone(game.target)
 
 

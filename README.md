@@ -40,12 +40,12 @@ territories.
 
 During reinforcement, select an owned territory and a troop type, then press
 **Buy**. Purchases use only that territory's materials. To move materials,
-select the source, press **Transfer**, select an adjacent friendly territory,
-and choose **+1**, **+10**, or **All**. Transfers may be repeated through
-multiple adjacent territories in the same turn. Select **End Reinforcement**
-when finished. If a territory is captured, its stored materials are allocated
-by the former owner to their remaining territories; if they have none, those
-materials are lost.
+select the destination, press **Transfer**, and choose **+1**, **+10**, or
+**All**. The chosen amount is drawn automatically from connected friendly
+territories. Transfers may be repeated through multiple connected territories in
+the same turn. Select **End Reinforcement** when finished. If a territory is
+captured, its stored materials are allocated by the former owner to their
+remaining territories; if they have none, those materials are lost.
 
 | Troop | Cost | Attack dice | Defense dice | Allowed territory | Limit per territory |
 |---|---:|---:|---:|---|---:|

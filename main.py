@@ -828,28 +828,63 @@ class RiskGame:
         if self.selected is not None:
             self.phase = "transfer"
             self.target = None
-            self.log("Choose an adjacent friendly territory for the materials.")
+            self.log("Choose how many materials to draw from connected friendly territories.")
         else:
             self.log("Select an owned territory before transferring materials.")
 
     def transfer_materials(self, amount):
-        if self.phase != "transfer" or self.selected is None or self.target is None or amount <= 0:
+        self.draw_connected_materials_to_selected(amount)
+
+    def connected_friendly_territories(self, destination_name):
+        destination = self.territories[destination_name]
+        if destination.owner != self.player:
+            return []
+        seen = {destination_name}
+        queue = [destination_name]
+        connected = []
+        while queue:
+            name = queue.pop(0)
+            territory = self.territories[name]
+            for neighbor in territory.neighbors:
+                neighbor_territory = self.territories[neighbor]
+                if neighbor in seen or neighbor_territory.owner != self.player:
+                    continue
+                seen.add(neighbor)
+                queue.append(neighbor)
+                connected.append(neighbor)
+        return connected
+
+    def connected_material_pool(self, destination_name):
+        return sum(self.territories[name].materials for name in self.connected_friendly_territories(destination_name))
+
+    def draw_connected_materials_to_selected(self, amount):
+        if self.phase != "transfer" or self.selected is None or amount <= 0:
             return
-        source = self.territories[self.selected]
-        destination = self.territories[self.target]
-        if (source.owner != self.player or destination.owner != self.player
-                or destination.name not in source.neighbors):
-            self.log("Choose an adjacent friendly territory for the materials.")
+        destination = self.territories[self.selected]
+        if destination.owner != self.player:
+            self.log("Select an owned territory before transferring materials.")
             return
-        moved = min(amount, source.materials)
+        remaining = amount
+        moved = 0
+        used_sources = 0
+        for source_name in self.connected_friendly_territories(destination.name):
+            source = self.territories[source_name]
+            take = min(remaining, source.materials)
+            if not take:
+                continue
+            source.materials -= take
+            moved += take
+            remaining -= take
+            used_sources += 1
+            if remaining == 0:
+                break
         if not moved:
-            self.log(f"{source.name} has no materials to transfer.")
+            self.log("No connected friendly territories have materials to transfer.")
             return
-        source.materials -= moved
         destination.materials += moved
-        self.log(f"Transferred {moved} materials from {source.name} to {destination.name}.")
+        plural = "territory" if used_sources == 1 else "territories"
+        self.log(f"Transferred {moved} materials to {destination.name} from {used_sources} connected {plural}.")
         self.phase = "reinforce"
-        self.selected = destination.name
         self.target = None
 
     def end_reinforcement(self):
@@ -955,12 +990,11 @@ class RiskGame:
                 self.log("Select a territory owned by the allocating player.")
             return
         if self.phase == "transfer":
-            if (self.selected is not None and territory.owner == self.player
-                    and name in self.territories[self.selected].neighbors):
-                self.target = name
-            else:
+            if territory.owner == self.player:
+                self.selected = name
                 self.target = None
-                self.log("Choose an adjacent friendly territory for the materials.")
+            else:
+                self.log("Select an owned territory as the transfer destination.")
             return
         if self.phase == "naval_select":
             self.choose_battleships(name)
@@ -1412,6 +1446,11 @@ def get_territory_view(game, hovered, zoom, offset):
     global TERRITORY_VIEW_CACHE_KEY, TERRITORY_VIEW_CACHE
     highlights = {}
     naval_options = game.naval_options() if game.phase == "naval_select" else {}
+    transfer_sources = (
+        set(game.connected_friendly_territories(game.selected))
+        if game.phase == "transfer" and game.selected is not None
+        else set()
+    )
     for name, territory in game.territories.items():
         if name in naval_options:
             highlights[name] = ACCENT
@@ -1419,11 +1458,7 @@ def get_territory_view(game, hovered, zoom, offset):
             highlights[name] = ACCENT
         elif game.phase == "retreat" and name == game.pending_retreat["source"]:
             highlights[name] = (255, 230, 171)
-        elif game.phase == "transfer" and name == game.target:
-            highlights[name] = (255, 230, 171)
-        elif (game.phase == "transfer" and game.selected is not None
-              and territory.owner == game.player
-              and name in game.territories[game.selected].neighbors):
+        elif game.phase == "transfer" and name in transfer_sources:
             highlights[name] = (247, 126, 112)
         elif name == game.selected:
             highlights[name] = ACCENT
@@ -1577,10 +1612,13 @@ def draw_troop_panel(surface, game, buttons):
         for label, rect in buttons["material_amount"]:
             draw_button(surface, rect, label, game.selected is not None, accent=True, small=True)
     elif game.phase == "transfer":
-        text(surface, "Choose an adjacent friendly territory.", (PANEL_RECT.x + 20, control_y), 14, MUTED)
-        text(surface, f"Destination: {game.target or 'None'}", (PANEL_RECT.x + 20, control_y + 20), 14, TEXT)
+        available = game.connected_material_pool(game.selected) if game.selected else 0
+        text(surface, "Choose materials to draw from connected friendly territories.",
+             (PANEL_RECT.x + 20, control_y), 14, MUTED)
+        text(surface, f"To: {game.selected or 'None'}  Available: {available}",
+             (PANEL_RECT.x + 20, control_y + 20), 14, TEXT)
         for label, rect in buttons["material_amount"]:
-            draw_button(surface, rect, label, game.target is not None, accent=True, small=True)
+            draw_button(surface, rect, label, game.selected is not None and available > 0, accent=True, small=True)
         draw_button(surface, buttons["material_cancel"], "CANCEL", small=True)
     elif game.phase == "ferry_relocate":
         text(surface, "Select a ferry, then any friendly territory.", (PANEL_RECT.x + 20, control_y), 14, MUTED)
@@ -1958,7 +1996,7 @@ def main():
                             if rect.collidepoint(event.pos):
                                 amount = {"+1": 1, "+10": 10, "ALL": (
                                     game.unallocated_materials if phase == "allocate" else
-                                    game.territories[game.selected].materials if game.selected else 0
+                                    game.connected_material_pool(game.selected) if game.selected else 0
                                 )}[label]
                                 if phase == "allocate":
                                     game.allocate_materials(amount)
