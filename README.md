@@ -1,6 +1,6 @@
 # Risk
 
-Run the game with `python main.py` after installing the dependencies from
+Run the game with `uv run main.py` after installing the dependencies from
 `pyproject.toml`. The game is local pass-and-play for two to six players.
 Use the tabs at the right edge to switch between the troop controls and an
 infrastructure view showing player material totals and continent bonuses.
@@ -11,17 +11,19 @@ appears when starting-army placement passes to another player.
 ## Infrastructure
 
 During reinforcement, select an owned territory, open **Infrastructure** and
-build a supply depot for 24 materials stored in that territory. Each depot
+build a supply depot for 24 materials stored in that territory (8 wood, 8
+stone, 8 grain). Each depot
 increases that territory's limit for each limited troop type by one; already
 unlimited infantry and materials ferries remain unlimited. Multiple depots
 stack. Depots remain in the territory when it is captured.
 
-Build a factory for 30 local materials. Each factory produces two materials
+Build a factory for 30 local materials (10 wood, 10 stone, 10 grain). Each
+factory produces three bonus materials
 per turn, allocated to any owned territories like continent bonuses.
 Factories stack and remain with the territory when captured. Their production
 is additional to the minimum-income bonus.
 
-Build a hospital for 24 local materials. Defending infantry who lose a duel
+Build a hospital for 24 local materials (8 wood, 8 stone, 8 grain). Defending infantry who lose a duel
 evacuate instead of being eliminated. When defending infantry retreat or
 evacuate from a hospital territory and have no adjacent friendly land
 territory, their owner can send them to any other friendly land territory
@@ -29,26 +31,47 @@ instead. If none exists, they are lost. Hospitals do not protect attacking
 infantry or prevent bomber bonus casualties. Hospitals stay in a captured
 territory; additional hospitals have no extra effect.
 
+Build a workshop for 36 local materials (12 wood, 12 stone, 12 grain). Each workshop in a territory reduces
+the local purchase cost of every troop type by one, except tanks and infantry.
+The reduced cost cannot go below three less than that troop's normal cost.
+Workshops remain in captured
+territories.
+
+Build a trading post for 30 local materials (10 wood, 10 stone, 10 grain).
+In a territory with a trading post, local materials can be spent on anything:
+troop purchases and infrastructure can use any material mix from that
+territory's local stock. Trading posts remain in captured territories.
+
+Build a transportation post for 30 local materials (10 wood, 10 stone, 10 grain). During the ferry phase,
+you can transport any amount of materials from one friendly territory with a
+transportation post to another friendly territory with a transportation post.
+You can also transport between adjacent friendly territories when at least one
+of those two territories has a transportation post. Transportation posts remain
+in captured territories.
+
 ## Materials and troops
 
-At the start of each turn, each owned land territory produces one **wood**, one
-**stone**, and one **grain**. Owned ocean territories (Hawaii and the trenches)
-do not produce directly; instead, each one adds +1 wood, +1 stone, and +1 grain
-to every adjacent owned land territory. Costs use the combined local total in
-any mix of those types. The player distributes factory production, any extra
+At the start of each turn, each owned land territory produces 1 wood, 1 stone,
+and 1 grain. Owned ocean territories (Hawaii and the trenches) do not produce
+directly; instead, each one adds +1 wood, +1 stone, and +1 grain to every
+adjacent owned land territory.
+The player distributes factory production, any extra
 materials needed to reach the minimum of nine, and bonuses for fully controlled
 continents among their territories of choice. Select a territory and use **+1**,
 **+10**, or **All** until the bonus is allocated. Unspent materials remain in
 their territories.
 
 During reinforcement, select an owned territory and a troop type, then press
-**Buy**. Purchases use only that territory's materials. To move materials,
+**Buy**. Purchases use only that territory's local stock: land troops spend
+grain (infantry can use any material type), ocean troops spend wood, and air
+troops spend stone, unless that territory has a trading post, in which case any
+local materials can be spent on any purchase. To move materials,
 select the destination, press **Transfer**, and choose **+1**, **+10**, or
 **All**. The chosen amount is drawn automatically from connected friendly
 territories. Transfers may be repeated through multiple connected territories in
 the same turn. Select **End Reinforcement** when finished. If a territory is
-captured, its stored materials are allocated by the former owner to their
-remaining territories; if they have none, those materials are lost.
+captured, its stored materials are moved automatically to the former owner's
+closest remaining territory; if they have none, those materials are lost.
 
 | Troop | Cost | Attack dice | Defense dice | Allowed territory | Limit per territory |
 |---|---:|---:|---:|---|---:|
@@ -79,7 +102,8 @@ appear as separate hexagonal regions. Click a colored region or its troop
 marker to select it. Land-to-land connections require the rendered territories
 to share a border, except that Iceland retains its original connections and
 Argentina connects to Antarctic Peninsula, Wilkes Land to Eastern Australia,
-South Africa to Enderby Land, and North Africa to Brazil. These connections
+South Africa to Enderby Land, North Africa to Brazil, Congo to Egypt, and
+Mongolia to Afghanistan. These connections
 also govern transfers, fortification, and infantry retreats. Ocean connections
 are unchanged. Lines connect adjacent territories; lines ending at opposite map
 edges continue across the map seam.
@@ -87,7 +111,8 @@ Tonga Trench connects to Peru and Wilkes Land, Hawaii connects to the
 Western United States, and Wilkes Land connects to Antarctic Peninsula.
 Troop and terrain restrictions still determine which attacks are possible.
 Hover over a territory to see its terrain and troop counts. Initial setup
-uses free tanks on land and free battleships in the ocean.
+uses free tanks on land and free battleships in the ocean. No player can start
+with all four ocean territories.
 
 ## Battles and movement
 
@@ -145,9 +170,9 @@ the remaining submarines are lost. A submarine cannot hold a territory alone.
 Defending aircraft carriers retreat in the same way after submarines.
 
 If defenders remain, press **Battle** again to fight another round. If all defenders are defeated or retreat,
-eligible survivors move into the captured territory up to its capacity; any
-excess aircraft stay in the source. Fighter planes and bombers can
-capture and hold territories by themselves.
+choose how many eligible survivors invade the captured territory (up to its
+capacity); any excess aircraft stay in the source. Fighter planes and bombers
+can capture and hold territories by themselves.
 
 During fortification, select two adjacent owned territories, choose a troop
 type and a count, and press **Fortify**. You can fortify repeatedly in the
@@ -167,4 +192,6 @@ once to any other friendly territory. Select its source and destination,
 press **Move Ferry**, choose the material amount, and confirm. Ferries can
 carry any amount of local materials, including materials transferred earlier
 in the turn. Materials merge into the destination's local balance immediately.
+You can also use **Transport Materials** to move any amount of materials
+between two friendly territories that both have transportation posts.
 Choose **Finish Ferries** when done, then fortify normally.

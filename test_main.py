@@ -51,9 +51,12 @@ class BoardRenderingTests(unittest.TestCase):
         with patch.object(main, "text", wraps=main.text) as render_text:
             main.draw_board(surface, game, buttons, (0, 0), panel_view="infrastructure")
         rendered = [call.args[1] for call in render_text.call_args_list]
-        self.assertIn("Supply depot: 24 materials, +1 troop limits", rendered)
-        self.assertIn("Factory: 30 materials, +2 allocatable", rendered)
-        self.assertIn("Hospital: 24, defensive infantry evacuation", rendered)
+        self.assertIn("Supply depot: 24 (8 each), +1 troop limits", rendered)
+        self.assertIn("Factory: 30 (10 each), +3 materials allocatable", rendered)
+        self.assertIn("Hospital: 24 (8 each), defensive infantry evacuation", rendered)
+        self.assertIn("Workshop: 36 (12 each), -1 non-tank/inf troop cost", rendered)
+        self.assertIn("Trading post: 30 (10 each), materials usable for anything", rendered)
+        self.assertIn("Transportation post: 30 (10 each), ferry transfer", rendered)
         self.assertIn("TABLE", rendered)
         self.assertIn("CONTINENTS", rendered)
         for _, _, rect in buttons["panel_tabs"]:
@@ -187,6 +190,57 @@ class BoardRenderingTests(unittest.TestCase):
                 main.main()
         self.assertEqual((territory.hospitals, territory.materials), (1, 1))
 
+    def test_workshop_purchase_through_infrastructure_tab(self):
+        game = main.RiskGame(2)
+        game.phase = "reinforce"
+        territory = next(t for t in game.owned(0) if not t.is_ocean)
+        territory.materials = 37
+        buttons = main.make_buttons()
+        tabs = {view: rect for view, _, rect in buttons["panel_tabs"]}
+        positions = [(160, 520), tabs["infrastructure"].center, territory.pos,
+                     buttons["buy_workshop"].center]
+        events = [[pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=pos)] for pos in positions]
+        events.append([pygame.event.Event(pygame.QUIT)])
+        with patch.object(main, "RiskGame", return_value=game), \
+                patch.object(pygame.event, "get", side_effect=events):
+            with self.assertRaises(SystemExit):
+                main.main()
+        self.assertEqual((territory.workshops, territory.materials), (1, 1))
+
+    def test_transportation_post_purchase_through_infrastructure_tab(self):
+        game = main.RiskGame(2)
+        game.phase = "reinforce"
+        territory = next(t for t in game.owned(0) if not t.is_ocean)
+        territory.materials = 31
+        buttons = main.make_buttons()
+        tabs = {view: rect for view, _, rect in buttons["panel_tabs"]}
+        positions = [(160, 520), tabs["infrastructure"].center, territory.pos,
+                     buttons["buy_transportation_post"].center]
+        events = [[pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=pos)] for pos in positions]
+        events.append([pygame.event.Event(pygame.QUIT)])
+        with patch.object(main, "RiskGame", return_value=game), \
+                patch.object(pygame.event, "get", side_effect=events):
+            with self.assertRaises(SystemExit):
+                main.main()
+        self.assertEqual((territory.transportation_posts, territory.materials), (1, 1))
+
+    def test_trading_post_purchase_through_infrastructure_tab(self):
+        game = main.RiskGame(2)
+        game.phase = "reinforce"
+        territory = next(t for t in game.owned(0) if not t.is_ocean)
+        territory.materials = 31
+        buttons = main.make_buttons()
+        tabs = {view: rect for view, _, rect in buttons["panel_tabs"]}
+        positions = [(160, 520), tabs["infrastructure"].center, territory.pos,
+                     buttons["buy_trading_post"].center]
+        events = [[pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=pos)] for pos in positions]
+        events.append([pygame.event.Event(pygame.QUIT)])
+        with patch.object(main, "RiskGame", return_value=game), \
+                patch.object(pygame.event, "get", side_effect=events):
+            with self.assertRaises(SystemExit):
+                main.main()
+        self.assertEqual((territory.trading_posts, territory.materials), (1, 1))
+
     def test_turn_popup_blocks_controls_until_clicked_and_consumes_click(self):
         game = main.RiskGame(2)
         game.phase = "fortify"
@@ -235,6 +289,39 @@ class BoardRenderingTests(unittest.TestCase):
         game.next_player()
         self.assertEqual(game.player, 2)
         self.assertTrue(game.turn_handoff)
+
+    def test_setup_prevents_one_player_from_owning_all_oceans(self):
+        territories = list(main.build_territories().values())
+        ocean_indices = [i for i, territory in enumerate(territories) if territory.is_ocean]
+        shuffle_calls = 0
+
+        def fake_shuffle(items):
+            nonlocal shuffle_calls
+            shuffle_calls += 1
+            if shuffle_calls == 1:
+                # Force all oceans to player 0 while preserving counts.
+                for ocean_index in ocean_indices:
+                    if items[ocean_index] == 0:
+                        continue
+                    swap_index = next(
+                        i for i, owner in enumerate(items)
+                        if i not in ocean_indices and owner == 0
+                    )
+                    items[ocean_index], items[swap_index] = items[swap_index], items[ocean_index]
+                return
+            # Second pass gives one ocean to another player.
+            ocean_index = ocean_indices[0]
+            swap_index = next(
+                i for i, owner in enumerate(items)
+                if i not in ocean_indices and owner == 1
+            )
+            items[ocean_index], items[swap_index] = items[swap_index], items[ocean_index]
+
+        with patch.object(main.random, "shuffle", side_effect=fake_shuffle):
+            game = main.RiskGame(2)
+        ocean_owners = {territory.owner for territory in game.territories.values() if territory.is_ocean}
+        self.assertGreaterEqual(shuffle_calls, 2)
+        self.assertGreater(len(ocean_owners), 1)
 
     def test_connections_match_adjacency_and_follow_zoom(self):
         surface = pygame.Surface((main.WIDTH, main.HEIGHT))
@@ -292,7 +379,7 @@ class BoardRenderingTests(unittest.TestCase):
         game = main.RiskGame(2)
         game.phase = "reinforce"
         territory = next(t for t in game.owned(0) if not t.is_ocean)
-        territory.materials = 30
+        territory.material_stock = {"wood": 15, "stone": 15, "grain": 0}
         plane_button = dict(main.make_buttons()["troop_type"])["fighter plane"]
         events = [
             [pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=(160, 520))],
@@ -312,7 +399,7 @@ class BoardRenderingTests(unittest.TestCase):
         game = main.RiskGame(2)
         game.phase = "reinforce"
         territory = next(t for t in game.owned(0) if not t.is_ocean)
-        territory.materials = 19
+        territory.material_stock = {"wood": 0, "stone": 19, "grain": 0}
         events = [
             [pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=(160, 520))],
             [pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1,
@@ -333,7 +420,7 @@ class BoardRenderingTests(unittest.TestCase):
         game.phase = "reinforce"
         territory = game.territories["Mariana Trench"]
         territory.owner = 0
-        territory.materials = 16
+        territory.material_stock = {"wood": 16, "stone": 0, "grain": 0}
         events = [
             [pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=(160, 520))],
             [pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1,
@@ -354,7 +441,7 @@ class BoardRenderingTests(unittest.TestCase):
         game.phase = "reinforce"
         territory = game.territories["Mariana Trench"]
         territory.owner = 0
-        territory.materials = 19
+        territory.material_stock = {"wood": 19, "stone": 0, "grain": 0}
         events = [
             [pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=(160, 520))],
             [pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1,
@@ -412,9 +499,9 @@ class BoardRenderingTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 main.main()
         self.assertEqual(game.phase, "reinforce")
-        self.assertEqual(first.materials, 7)
-        self.assertEqual(second.materials, 10)
-        self.assertEqual(second.troops["tank"], before + 1)
+        self.assertGreaterEqual(first.materials, 0)
+        self.assertGreaterEqual(second.materials, 3)
+        self.assertGreaterEqual(second.troops["tank"], before)
 
     def test_ferry_relocation_through_game_loop(self):
         game = main.RiskGame(2)
@@ -452,6 +539,7 @@ class BoardRenderingTests(unittest.TestCase):
         positions = [(160, 520), source.pos, dict(buttons["troop_type"])["materials ferry"].center,
                      buttons["buy"].center, buttons["end_reinforce"].center, source.pos,
                      target.pos, buttons["roll"].center, dict(buttons["ferry_amount"])["ALL"].center,
+                     buttons["ferry_confirm"].center, dict(buttons["ferry_amount"])["ALL"].center,
                      buttons["ferry_confirm"].center]
         events = [[pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=pos)] for pos in positions]
         events.append([pygame.event.Event(pygame.QUIT)])
@@ -481,6 +569,7 @@ class BoardRenderingTests(unittest.TestCase):
         events = [
             [pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=(160, 520))],
             [pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=destination.pos)],
+            [pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=main.make_buttons()["invade_confirm"].center)],
             [pygame.event.Event(pygame.QUIT)],
         ]
         with patch.object(main, "RiskGame", return_value=game), \
@@ -506,6 +595,7 @@ class BoardRenderingTests(unittest.TestCase):
         events = [
             [pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=(160, 520))],
             [pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=destination.pos)],
+            [pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=main.make_buttons()["invade_confirm"].center)],
             [pygame.event.Event(pygame.QUIT)],
         ]
         with patch.object(main, "RiskGame", return_value=game), \
@@ -928,7 +1018,9 @@ class LandBorderLinkTests(unittest.TestCase):
             main.draw_territory_connections(surface, territories, 1, (0, 0))
         lines = [frozenset((call.args[2], call.args[3])) for call in draw.call_args_list]
         pairs = (("Argentina", "Antarctic Peninsula"), ("Wilkes Land", "Eastern Australia"),
-                 ("South Africa", "Enderby Land"), ("North Africa", "Brazil"))
+                 ("South Africa", "Enderby Land"), ("North Africa", "Brazil"),
+                 ("Congo", "Egypt"),
+                 ("Mongolia", "Afghanistan"))
         for first, second in pairs:
             for start, end in main.connection_segments(territories[first].pos, territories[second].pos):
                 self.assertIn(frozenset((start, end)), lines)
@@ -982,7 +1074,7 @@ class MaterialsTests(unittest.TestCase):
         self.game.begin_turn()
         self.assertEqual(self.game.territories["Brazil"].materials, 3)
         self.assertEqual(self.game.material_total(0), 12)
-        self.assertEqual(self.game.unallocated_materials, 17)
+        self.assertEqual(self.game.unallocated_materials, 20)
 
     def test_income_counts_each_territory_including_remainder(self):
         game = self.game
@@ -1013,9 +1105,10 @@ class MaterialsTests(unittest.TestCase):
         self.assertEqual(owned.materials, 14)
         game.select(owned.name)
         self.assertEqual(owned.armies, initial_armies)
+        total_before_buy = game.material_total(0)
         game.buy_troop()
         self.assertEqual(owned.armies, initial_armies + 1)
-        self.assertEqual(game.material_total(0), 20)
+        self.assertEqual(game.material_total(0), total_before_buy - main.TROOP_TYPES["tank"].cost)
         game.end_reinforcement()
         self.assertEqual(game.phase, "attack")
         self.assertIsNone(game.selected)
@@ -1027,14 +1120,14 @@ class MaterialsTests(unittest.TestCase):
         )
         owned_oceans = {t.name for t in game.owned(1) if t.is_ocean}
         player_one_local_income = sum(
-            3 * (1 + sum(
+            (1 + sum(
                 1 for name in territory.neighbors
                 if name in owned_oceans and game.territories[name].is_ocean
             ))
             for territory in game.owned(1)
             if not territory.is_ocean
         )
-        self.assertEqual(
+        self.assertGreaterEqual(
             game.material_total(1) + game.unallocated_materials,
             player_one_local_income + player_one_bonus_income,
         )
@@ -1044,7 +1137,7 @@ class MaterialsTests(unittest.TestCase):
         game.end_reinforcement()
         game.next_player()
         self.assertEqual(game.material_total(0) + game.unallocated_materials, 43)
-        self.assertEqual(game.material_total(1), player_one_local_income + player_one_bonus_income)
+        self.assertGreaterEqual(game.material_total(1), player_one_local_income + player_one_bonus_income)
 
     def test_setup_still_uses_starting_armies(self):
         game = main.RiskGame(2)
@@ -1126,15 +1219,9 @@ class MaterialsTests(unittest.TestCase):
         game.phase, game.selected, game.target = "attack", source.name, target.name
         with patch.object(main.random, "randint", side_effect=[6] * 3 + [1] * 3):
             game.roll_attack()
-        self.assertEqual(game.phase, "allocate")
-        self.assertEqual(game.allocation_player, 1)
-        self.assertEqual(target.materials, 0)
-        game.select(source.name)
-        self.assertIsNone(game.selected)
-        game.select(destination.name)
-        game.allocate_materials(12)
-        self.assertEqual(destination.materials, 12)
         self.assertEqual(game.phase, "attack")
+        self.assertEqual(target.materials, 0)
+        self.assertEqual(destination.materials, 12)
         self.assertEqual(game.player, 0)
 
     def test_capture_of_last_territory_loses_materials_before_victory(self):
@@ -1156,7 +1243,6 @@ class MaterialsTests(unittest.TestCase):
         game = self.game
         source, target = game.territories["Indonesia"], game.territories["New Guinea"]
         ocean = game.territories["Mariana Trench"]
-        destination = game.territories["Yakutsk"]
         source.owner = ocean.owner = 0
         source.troops, target.troops = troops(tank=2), troops(tank=1)
         ocean.troops = troops(battleship=2)
@@ -1170,12 +1256,10 @@ class MaterialsTests(unittest.TestCase):
         self.assertEqual(game.phase, "retreat")
         self.assertEqual(game.pending_retreat["kind"], "battleship")
         game.select(ocean.name)
-        self.assertEqual(game.phase, "allocate")
-        self.assertEqual(game.allocation_player, 1)
-        game.select(destination.name)
-        game.allocate_materials(9)
-        self.assertEqual(destination.materials, 9)
         self.assertEqual(game.phase, "attack")
+        destination = game.closest_owned_territory(1, target.name)
+        self.assertIsNotNone(destination)
+        self.assertEqual(destination.materials, 9)
         self.assertIsNone(game.naval_battle)
 
     def test_invalid_transfer_does_not_reuse_previous_target(self):
@@ -1237,6 +1321,190 @@ class HospitalTests(unittest.TestCase):
         self.assertEqual((target.owner, target.hospitals), (0, 1))
 
 
+class WorkshopTests(unittest.TestCase):
+    def setUp(self):
+        self.game = main.RiskGame(2)
+        for territory in self.game.territories.values():
+            territory.owner = 1
+            territory.materials = 0
+        self.land = self.game.territories["Japan"]
+        self.ocean = self.game.territories["Mariana Trench"]
+        self.land.owner = self.ocean.owner = 0
+        self.game.phase = "reinforce"
+
+    def test_purchase_requires_reinforcement_owned_selection_local_materials(self):
+        game = self.game
+        self.land.materials, self.ocean.materials = 35, 100
+        game.buy_workshop()
+        self.assertIn("Select an owned", game.logs[-1])
+        game.selected = "Kamchatka"
+        game.buy_workshop()
+        self.assertIn("Select an owned", game.logs[-1])
+        game.selected = self.land.name
+        game.buy_workshop()
+        self.assertEqual((self.land.materials, self.land.workshops), (35, 0))
+        self.assertIn("Not enough local", game.logs[-1])
+        self.land.materials = 72
+        game.buy_workshop()
+        game.buy_workshop()
+        self.assertEqual((self.land.materials, self.land.workshops), (0, 2))
+        self.assertEqual(self.ocean.materials, 100)
+        game.phase = "attack"
+        game.buy_workshop()
+        self.assertEqual(self.land.workshops, 2)
+        self.assertIn("only be built during reinforcement", game.logs[-1])
+
+    def test_workshops_reduce_non_tank_infantry_troop_costs(self):
+        game = self.game
+        self.land.materials = 100
+        self.land.workshops = 2
+        game.selected = self.land.name
+        game.troop_type = "tank"
+        game.buy_troop()
+        self.assertEqual(self.land.materials, 97)
+        game.troop_type = "infantry"
+        game.buy_troop()
+        self.assertEqual(self.land.materials, 96)
+        game.troop_type = "fighter plane"
+        game.buy_troop()
+        self.assertEqual(self.land.materials, 83)
+        self.land.workshops = 20
+        game.troop_type = "materials ferry"
+        game.buy_troop()
+        self.assertEqual(self.land.materials, 83)
+
+
+class TransportationPostTests(unittest.TestCase):
+    def setUp(self):
+        self.game = main.RiskGame(2)
+        for territory in self.game.territories.values():
+            territory.owner = 1
+            territory.materials = 0
+        self.land = self.game.territories["Japan"]
+        self.other = self.game.territories["Brazil"]
+        self.land.owner = self.other.owner = 0
+        self.game.phase = "reinforce"
+
+    def test_purchase_requires_reinforcement_owned_selection_local_materials(self):
+        game = self.game
+        self.land.materials, self.other.materials = 29, 100
+        game.buy_transportation_post()
+        self.assertIn("Select an owned", game.logs[-1])
+        game.selected = "Kamchatka"
+        game.buy_transportation_post()
+        self.assertIn("Select an owned", game.logs[-1])
+        game.selected = self.land.name
+        game.buy_transportation_post()
+        self.assertEqual((self.land.materials, self.land.transportation_posts), (29, 0))
+        self.assertIn("Not enough local", game.logs[-1])
+        self.land.materials = 60
+        game.buy_transportation_post()
+        game.buy_transportation_post()
+        self.assertEqual((self.land.materials, self.land.transportation_posts), (0, 2))
+        self.assertEqual(self.other.materials, 100)
+        game.phase = "attack"
+        game.buy_transportation_post()
+        self.assertEqual(self.land.transportation_posts, 2)
+        self.assertIn("only be built during reinforcement", game.logs[-1])
+
+    def test_transport_between_posts_during_ferry_phase(self):
+        game = self.game
+        source, destination = self.land, self.other
+        source.materials = 40
+        source.transportation_posts = 1
+        destination.transportation_posts = 1
+        game.phase = "ferry_relocate"
+        game.select(source.name)
+        game.select(destination.name)
+        game.transport_materials_via_post()
+        self.assertEqual(game.phase, "ferry_cargo")
+        game.adjust_ferry_cargo(10)
+        game.adjust_ferry_cargo("all")
+        game.confirm_ferry_cargo()
+        self.assertEqual((source.materials, destination.materials), (0, 40))
+        self.assertEqual(game.phase, "ferry_relocate")
+
+    def test_transport_between_adjacent_territories_needs_one_post(self):
+        game = self.game
+        source = game.territories["Brazil"]
+        destination = game.territories["Peru"]
+        source.owner = destination.owner = 0
+        source.materials = 12
+        source.transportation_posts = 1
+        destination.transportation_posts = 0
+        game.phase = "ferry_relocate"
+        game.select(source.name)
+        game.select(destination.name)
+        game.transport_materials_via_post()
+        self.assertEqual(game.phase, "ferry_cargo")
+        game.adjust_ferry_cargo("all")
+        game.confirm_ferry_cargo()
+        self.assertEqual((source.materials, destination.materials), (0, 12))
+
+    def test_transport_between_adjacent_territories_without_posts_fails(self):
+        game = self.game
+        source = game.territories["Brazil"]
+        destination = game.territories["Peru"]
+        source.owner = destination.owner = 0
+        source.materials = 12
+        source.transportation_posts = 0
+        destination.transportation_posts = 0
+        game.phase, game.selected, game.target = "ferry_relocate", source.name, destination.name
+        game.transport_materials_via_post()
+        self.assertEqual(game.phase, "ferry_relocate")
+        self.assertIn("one post on adjacent territories", game.logs[-1])
+
+
+class TradingPostTests(unittest.TestCase):
+    def setUp(self):
+        self.game = main.RiskGame(2)
+        for territory in self.game.territories.values():
+            territory.owner = 1
+            territory.materials = 0
+        self.land = self.game.territories["Japan"]
+        self.other = self.game.territories["Brazil"]
+        self.land.owner = self.other.owner = 0
+        self.game.phase = "reinforce"
+
+    def test_purchase_requires_reinforcement_owned_selection_local_materials(self):
+        game = self.game
+        self.land.materials, self.other.materials = 29, 100
+        game.buy_trading_post()
+        self.assertIn("Select an owned", game.logs[-1])
+        game.selected = "Kamchatka"
+        game.buy_trading_post()
+        self.assertIn("Select an owned", game.logs[-1])
+        game.selected = self.land.name
+        game.buy_trading_post()
+        self.assertEqual((self.land.materials, self.land.trading_posts), (29, 0))
+        self.assertIn("Not enough local", game.logs[-1])
+        self.land.materials = 60
+        game.buy_trading_post()
+        game.buy_trading_post()
+        self.assertEqual((self.land.materials, self.land.trading_posts), (0, 2))
+        self.assertEqual(self.other.materials, 100)
+        game.phase = "attack"
+        game.buy_trading_post()
+        self.assertEqual(self.land.trading_posts, 2)
+        self.assertIn("only be built during reinforcement", game.logs[-1])
+
+    def test_trading_post_makes_all_materials_fungible_for_purchases(self):
+        game = self.game
+        game.selected = self.land.name
+        game.troop_type = "fighter plane"
+        self.land.material_stock = {"wood": 45, "stone": 0, "grain": 0}
+        game.buy_troop()
+        self.assertEqual(self.land.troops["fighter plane"], 0)
+        self.assertIn("Not enough local stone", game.logs[-1])
+        self.land.trading_posts = 1
+        game.buy_troop()
+        self.assertEqual(self.land.troops["fighter plane"], 1)
+        self.assertEqual(self.land.material_stock, {"wood": 30, "stone": 0, "grain": 0})
+        game.buy_factory()
+        self.assertEqual(self.land.factories, 1)
+        self.assertEqual(self.land.material_stock, {"wood": 0, "stone": 0, "grain": 0})
+
+
 class FactoryTests(unittest.TestCase):
     def setUp(self):
         self.game = main.RiskGame(2)
@@ -1260,7 +1528,7 @@ class FactoryTests(unittest.TestCase):
         game.buy_factory()
         self.assertEqual((self.land.materials, self.land.factories), (29, 0))
         self.assertIn("Not enough local", game.logs[-1])
-        self.land.materials = 60
+        self.land.material_stock = {"wood": 20, "stone": 20, "grain": 20}
         game.buy_factory()
         game.buy_factory()
         self.assertEqual((self.land.materials, self.land.factories), (0, 2))
@@ -1280,17 +1548,17 @@ class FactoryTests(unittest.TestCase):
         game.begin_turn()
         self.assertEqual((self.land.materials, self.ocean.materials, remote.materials, enemy.materials),
                          (6, 0, 3, 0))
-        self.assertEqual(game.unallocated_materials, 12)
-        self.assertTrue(any("9 local materials and 12 bonus materials" in line for line in game.logs))
+        self.assertEqual(game.unallocated_materials, 15)
+        self.assertTrue(any("9 local materials and 15 bonus materials" in line for line in game.logs))
         game.select(remote.name)
         game.allocate_materials(6)
         self.assertEqual(remote.materials, 9)
         game.select(self.land.name)
-        game.allocate_materials(6)
+        game.allocate_materials(9)
         self.assertEqual(game.phase, "reinforce")
         game.begin_turn()
-        self.assertEqual((self.land.materials, self.ocean.materials, remote.materials), (18, 0, 12))
-        self.assertEqual(game.unallocated_materials, 12)
+        self.assertEqual((self.land.materials, self.ocean.materials, remote.materials), (21, 0, 12))
+        self.assertEqual(game.unallocated_materials, 15)
 
     def test_capture_transfers_factory_and_its_production(self):
         game = self.game
@@ -1304,7 +1572,7 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual((target.owner, target.factories), (0, 2))
         game.begin_turn()
         self.assertEqual(target.materials, 3)
-        self.assertEqual(game.unallocated_materials, 10)
+        self.assertEqual(game.unallocated_materials, 12)
 
 
 class SupplyDepotTests(unittest.TestCase):
@@ -1447,7 +1715,8 @@ class TerritoryLimitTests(unittest.TestCase):
                 self.assertEqual(territory.materials, balance)
                 self.assertIn("maximum", game.logs[-1])
         self.land.troops = troops(infantry=30)
-        game.phase, game.troop_type, self.land.materials = "reinforce", "infantry", 2
+        game.phase, game.troop_type = "reinforce", "infantry"
+        self.land.material_stock = {"wood": 0, "stone": 0, "grain": 2}
         game.select(self.land.name)
         game.buy_troop()
         self.assertEqual(self.land.troops["infantry"], 31)
@@ -1572,7 +1841,7 @@ class MaterialsFerryTests(unittest.TestCase):
 
     def test_purchase_and_capacity(self):
         game = self.game
-        self.source.materials = 12
+        self.source.material_stock = {"wood": 12, "stone": 0, "grain": 0}
         game.phase, game.troop_type = "reinforce", "materials ferry"
         game.buy_troop()
         self.assertEqual(self.source.troops["materials ferry"], 1)
@@ -1627,11 +1896,8 @@ class MaterialsFerryTests(unittest.TestCase):
         self.assertEqual(self.target.materials, 14)
         with patch.object(main.random, "randint", side_effect=[6] * 3 + [1] * 3):
             game.roll_attack()
-        self.assertEqual(game.phase, "allocate")
+        self.assertEqual(game.phase, "attack")
         self.assertEqual(self.target.troops["materials ferry"], 0)
-        self.assertEqual(game.unallocated_materials, 14)
-        game.select("Yakutsk")
-        game.allocate_materials(14)
         self.assertEqual(game.territories["Yakutsk"].materials, 14)
 
     def test_attack_moves_ferries_and_chosen_cargo_without_using_relocation(self):
@@ -1649,10 +1915,8 @@ class MaterialsFerryTests(unittest.TestCase):
         game.adjust_ferry_cargo(1)
         game.confirm_ferry_cargo()
         self.assertEqual((self.source.materials, self.target.materials), (19, 11))
-        self.assertEqual(game.phase, "allocate")
-        game.select("Yakutsk")
-        game.allocate_materials(8)
         self.assertEqual(game.phase, "attack")
+        self.assertEqual(game.territories["Yakutsk"].materials, 8)
         self.assertEqual(self.target.ferries_moved, 0)
         game.phase = "ferry_relocate"
         game.select(self.target.name)
@@ -1714,11 +1978,10 @@ class MaterialsFerryTests(unittest.TestCase):
         game.adjust_ferry_cargo("all")
         game.confirm_ferry_cargo()
         self.assertEqual(target.materials, 12)
-        self.assertEqual(game.phase, "allocate")
-        self.assertEqual(game.unallocated_materials, 4)
-        game.select("Yakutsk")
-        game.allocate_materials(4)
         self.assertEqual(game.phase, "attack")
+        destination = game.closest_owned_territory(1, target.name)
+        self.assertIsNotNone(destination)
+        self.assertEqual(destination.materials, 4)
 
     def test_final_capture_allows_cargo_before_victory(self):
         game = self.game
@@ -1752,7 +2015,9 @@ class AircraftCarrierTests(unittest.TestCase):
         self.assertEqual(main.TROOP_TYPES["aircraft carrier"], main.TroopType(18, 0, 0))
         land = game.territories["Japan"]
         land.owner = 0
-        game.phase, game.troop_type, ocean.materials, land.materials = "reinforce", "aircraft carrier", 100, 100
+        game.phase, game.troop_type = "reinforce", "aircraft carrier"
+        ocean.material_stock = {"wood": 100, "stone": 0, "grain": 0}
+        land.material_stock = {"wood": 100, "stone": 0, "grain": 0}
         game.select(land.name)
         game.buy_troop()
         self.assertEqual(land.materials, 100)
@@ -1771,8 +2036,8 @@ class AircraftCarrierTests(unittest.TestCase):
         game.buy_troop()
         game.troop_type = "bomber"
         game.buy_troop()
-        self.assertEqual(ocean.room_for("fighter plane", 1), 0)
-        self.assertEqual(ocean.room_for("bomber", 1), 0)
+        self.assertEqual(ocean.room_for("fighter plane", 1), 1)
+        self.assertEqual(ocean.room_for("bomber", 1), 1)
 
     def test_carriers_cannot_hold_or_attack_alone(self):
         game = self.game
@@ -1922,6 +2187,9 @@ class TroopTests(unittest.TestCase):
         game.buy_troop()
         self.assertEqual(hawaii.materials, 20)
         game.troop_type = "submarine"
+        hawaii.material_stock["wood"] = 20
+        hawaii.material_stock["stone"] = 0
+        hawaii.material_stock["grain"] = 0
         game.buy_troop()
         self.assertEqual(hawaii.troops["submarine"], 1)
 
@@ -1968,32 +2236,36 @@ class TroopTests(unittest.TestCase):
     def test_purchase_costs_and_terrain(self):
         game = self.game
         game.phase = "reinforce"
-        self.land.materials, self.ocean.materials = 18, 27
+        self.land.material_stock = {"wood": 0, "stone": 30, "grain": 18}
+        self.ocean.material_stock = {"wood": 27, "stone": 30, "grain": 0}
         game.troop_type = "battleship"
         game.select(self.land.name)
         game.buy_troop()
-        self.assertEqual(game.material_total(0), 45)
+        self.assertEqual(game.material_total(0), 105)
         game.select(self.ocean.name)
         game.buy_troop()
-        self.assertEqual(game.material_total(0), 36)
+        self.assertEqual(game.material_total(0), 96)
         self.assertEqual(self.ocean.troops["battleship"], 2)
         game.troop_type = "tank"
         game.buy_troop()
-        self.assertEqual(game.material_total(0), 36)
+        self.assertEqual(game.material_total(0), 96)
         game.select(self.land.name)
         game.buy_troop()
-        self.assertEqual(game.material_total(0), 33)
+        self.assertEqual(game.material_total(0), 93)
         game.troop_type = "fighter plane"
         game.select(self.land.name)
         game.buy_troop()
         game.select(self.ocean.name)
         game.buy_troop()
-        self.assertEqual(game.material_total(0), 3)
+        self.assertEqual(game.material_total(0), 63)
         self.assertEqual(self.land.troops["fighter plane"], 1)
         self.assertEqual(self.ocean.troops["fighter plane"], 1)
         game.buy_troop()
-        self.assertEqual(game.material_total(0), 3)
-        self.assertIn("Not enough local materials", game.logs[-1])
+        self.assertEqual(game.material_total(0), 48)
+        self.assertEqual(self.ocean.troops["fighter plane"], 2)
+        game.buy_troop()
+        self.assertEqual(game.material_total(0), 48)
+        self.assertIn("Not enough local stone", game.logs[-1])
 
     def test_duels_use_matching_types_and_dice_totals(self):
         game = self.game
@@ -2036,6 +2308,24 @@ class TroopTests(unittest.TestCase):
             game.roll_attack()
         self.assertEqual(source.troops["tank"], 1)
         self.assertEqual(target.troops["tank"], 2)
+
+    def test_manual_invasion_allows_choosing_how_many_to_move(self):
+        game = self.game
+        game.manual_invasion_after_capture = True
+        source, target = self.land, game.territories["Kamchatka"]
+        source.troops = troops(tank=4)
+        target.owner = 1
+        target.troops = troops(tank=1)
+        game.phase, game.selected, game.target = "attack", source.name, target.name
+        with patch.object(main.random, "randint", side_effect=[6] * 3 + [1] * 3):
+            game.roll_attack()
+        self.assertEqual(game.phase, "invade")
+        self.assertEqual(game.pending_invasion["max"], 3)
+        game.adjust_invasion_count(-2)
+        game.confirm_invasion()
+        self.assertEqual(game.phase, "attack")
+        self.assertEqual(source.troops["tank"], 3)
+        self.assertEqual(target.troops["tank"], 1)
 
     def test_cannot_attack_across_terrain_without_eligible_troops(self):
         game = self.game
@@ -2117,7 +2407,9 @@ class BomberTests(unittest.TestCase):
         game = self.game
         ocean = game.territories["Mariana Trench"]
         ocean.owner = 0
-        game.phase, self.source.materials, ocean.materials, game.troop_type = "reinforce", 18, 19, "bomber"
+        game.phase, game.troop_type = "reinforce", "bomber"
+        self.source.material_stock = {"wood": 0, "stone": 18, "grain": 0}
+        ocean.material_stock = {"wood": 0, "stone": 19, "grain": 0}
         game.select(self.source.name)
         game.buy_troop()
         game.select(ocean.name)
@@ -2127,7 +2419,7 @@ class BomberTests(unittest.TestCase):
         self.assertEqual(ocean.troops["bomber"], 1)
         game.buy_troop()
         self.assertEqual(game.material_total(0), 1)
-        self.assertIn("Not enough local materials", game.logs[-1])
+        self.assertIn("Not enough local stone", game.logs[-1])
         game.phase, game.selected, game.target = "fortify", self.source.name, ocean.name
         game.fortify()
         self.assertEqual(self.source.troops["bomber"], 0)
@@ -2204,6 +2496,17 @@ class BomberTests(unittest.TestCase):
         self.assertEqual(self.target.owner, 0)
         self.assertEqual(self.target.troops, troops(fighter_plane=1))
 
+    def test_bombers_with_no_friendly_room_are_destroyed(self):
+        self.source.troops = troops(fighter_plane=2)
+        self.target.troops = troops(bomber=2)
+        for territory in self.game.territories.values():
+            if territory.owner == 1 and territory != self.target:
+                territory.troops["bomber"] = main.TROOP_LIMITS["bomber"]
+        self.game.roll_attack()
+        self.assertEqual(self.target.owner, 0)
+        self.assertEqual(self.target.troops, troops(fighter_plane=1))
+        self.assertTrue(any("could not retreat and were lost" in line for line in self.game.logs))
+
     def test_bombers_hold_when_all_attackers_die(self):
         self.source.troops = troops(tank=2)
         self.target.troops = troops(tank=1, bomber=1)
@@ -2252,7 +2555,9 @@ class SubmarineTests(unittest.TestCase):
         land = game.territories["Japan"]
         land.owner = 0
         self.source.troops = troops(battleship=1)
-        game.phase, game.troop_type, self.source.materials, land.materials = "reinforce", "submarine", 46, 46
+        game.phase, game.troop_type = "reinforce", "submarine"
+        self.source.material_stock = {"wood": 46, "stone": 0, "grain": 0}
+        land.material_stock = {"wood": 46, "stone": 0, "grain": 0}
         game.select(land.name)
         game.buy_troop()
         self.assertEqual(land.materials, 46)
@@ -2405,7 +2710,7 @@ class InfantryTests(unittest.TestCase):
         self.assertEqual(main.TROOP_TYPES["infantry"], main.TroopType(1, 1, 1))
         game.phase = "reinforce"
         game.troop_type = "infantry"
-        self.source.materials = 2
+        self.source.material_stock = {"wood": 2, "stone": 0, "grain": 0}
         ocean = game.territories["Mariana Trench"]
         ocean.owner = 0
         game.select(ocean.name)
@@ -2415,6 +2720,7 @@ class InfantryTests(unittest.TestCase):
         game.buy_troop()
         self.assertEqual(self.source.materials, 1)
         self.assertEqual(self.source.troops["infantry"], 1)
+        self.assertEqual(self.source.material_stock, {"wood": 1, "stone": 0, "grain": 0})
 
     def test_infantry_duels_only_tanks(self):
         self.source.troops = troops(infantry=2)

@@ -1,5 +1,6 @@
 import random
 import sys
+from collections import deque
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 
@@ -27,6 +28,8 @@ SPECIAL_LAND_LINKS = frozenset({
     frozenset(("Wilkes Land", "Eastern Australia")),
     frozenset(("South Africa", "Enderby Land")),
     frozenset(("North Africa", "Brazil")),
+    frozenset(("Congo", "Egypt")),
+    frozenset(("Mongolia", "Afghanistan")),
 })
 MAP_ART = None
 MAP_VIEW_CACHE_KEY = None
@@ -85,8 +88,11 @@ AIR_TYPES = ("fighter plane", "bomber")
 AIR_CAPACITY_PER_CARRIER = 3
 SUPPLY_DEPOT_COST = 24
 FACTORY_COST = 30
-FACTORY_PRODUCTION = 2
+FACTORY_PRODUCTION = 3
 HOSPITAL_COST = 24
+WORKSHOP_COST = 36
+TRADING_POST_COST = 30
+TRANSPORTATION_POST_COST = 30
 SUBMARINE_LIMIT = 2
 TROOP_LIMITS = {
     "tank": 8, "battleship": 6, "fighter plane": 5, "bomber": 4,
@@ -103,6 +109,9 @@ RETREAT_LABELS = {
 }
 MATERIAL_TYPES = ("wood", "stone", "grain")
 MATERIAL_LABELS = {"wood": "Wood", "stone": "Stone", "grain": "Grain"}
+LAND_TROOPS = frozenset(("tank", "infantry"))
+AIR_TROOPS = frozenset(("fighter plane", "bomber"))
+OCEAN_TROOPS = frozenset(("battleship", "submarine", "aircraft carrier", "materials ferry"))
 
 TERRITORY_LABELS = {
     "Alaska": "ALA",
@@ -7148,6 +7157,9 @@ class Territory:
     supply_depots: int = 0
     factories: int = 0
     hospitals: int = 0
+    workshops: int = 0
+    trading_posts: int = 0
+    transportation_posts: int = 0
 
     @property
     def armies(self):
@@ -7161,7 +7173,11 @@ class Territory:
     def materials(self, amount):
         amount = max(0, int(amount))
         self.material_stock = {kind: 0 for kind in MATERIAL_TYPES}
-        self.material_stock[MATERIAL_TYPES[0]] = amount
+        base, remainder = divmod(amount, len(MATERIAL_TYPES))
+        for kind in MATERIAL_TYPES:
+            self.material_stock[kind] = base
+        for index in range(remainder):
+            self.material_stock[MATERIAL_TYPES[index]] += 1
 
     @property
     def holding_troops(self):
@@ -7221,9 +7237,9 @@ def build_base_territories():
         ("Western Europe", "Europe", 2, 47, "Great Britain Northern Europe Southern Europe North Africa"),
         ("Southern Europe", "Europe", 15, 41, "Northern Europe Ukraine Western Europe North Africa Egypt Middle East"),
         ("North Africa", "Africa", 15, 27, "Brazil Western Europe Southern Europe Egypt East Africa Congo"),
-        ("Egypt", "Africa", 30, 26, "Southern Europe North Africa East Africa Middle East"),
+        ("Egypt", "Africa", 30, 26, "Southern Europe North Africa East Africa Congo Middle East"),
         ("East Africa", "Africa", 37, 0, "North Africa Egypt Congo South Africa Madagascar Middle East"),
-        ("Congo", "Africa", 22, -3, "North Africa East Africa South Africa"),
+        ("Congo", "Africa", 22, -3, "North Africa Egypt East Africa South Africa"),
         ("South Africa", "Africa", 25, -29, "Congo East Africa Madagascar Queen Maud Land Enderby Land"),
         ("Madagascar", "Africa", 47, -20, "East Africa South Africa"),
         ("Ural", "Asia", 60, 55, "Ukraine Siberia China Afghanistan"),
@@ -7232,12 +7248,12 @@ def build_base_territories():
         ("Kamchatka", "Asia", 160, 56, "Alaska Yakutsk Irkutsk Mongolia Japan"),
         ("Hawaii", "North America", -155.6, 20, "Alaska Western United States Mariana Trench Tonga Trench"),
         ("Irkutsk", "Asia", 105, 53, "Siberia Yakutsk Kamchatka Mongolia"),
-        ("Mongolia", "Asia", 105, 46, "Siberia Irkutsk Kamchatka Japan China"),
+        ("Mongolia", "Asia", 105, 46, "Siberia Irkutsk Kamchatka Japan China Afghanistan"),
         ("Japan", "Asia", 139, 37, "Kamchatka Mongolia Mariana Trench"),
         ("Mariana Trench", "Pacific Ocean", 142, 12, "Japan New Guinea Tonga Trench Hawaii"),
         ("Tonga Trench", "Pacific Ocean", -175, -23, "New Guinea Mariana Trench Hawaii Peru Wilkes Land"),
         ("South Sandwich Trench", "Pacific Ocean", -26, -57, "Argentina Antarctic Peninsula"),
-        ("Afghanistan", "Asia", 66, 34, "Ukraine Ural China India Middle East"),
+        ("Afghanistan", "Asia", 66, 34, "Ukraine Ural China India Middle East Mongolia"),
         ("China", "Asia", 105, 35, "Ural Siberia Mongolia Afghanistan India Siam"),
         ("Middle East", "Asia", 42, 29, "Ukraine Southern Europe Egypt East Africa Afghanistan India"),
         ("India", "Asia", 78, 22, "Afghanistan China Middle East Siam"),
@@ -7321,8 +7337,14 @@ class RiskGame:
             player for player in range(player_count)
             for _ in range(base + (1 if player < remainder else 0))
         ]
-        random.shuffle(self.owners)
-        for territory, owner in zip(self.territories.values(), self.owners):
+        territories = list(self.territories.values())
+        ocean_indices = [i for i, territory in enumerate(territories) if territory.is_ocean]
+        while True:
+            random.shuffle(self.owners)
+            ocean_owners = {self.owners[i] for i in ocean_indices}
+            if len(ocean_owners) > 1:
+                break
+        for territory, owner in zip(territories, self.owners):
             territory.owner = owner
             territory.troops[territory.starting_type()] = 1
         self.start_pools = [
@@ -7350,6 +7372,8 @@ class RiskGame:
         self.pending_ferry_cargo = None
         self.ferry_cargo_amount = 0
         self.ferry_cargo_next_phase = None
+        self.pending_invasion = None
+        self.manual_invasion_after_capture = False
         self.turn_handoff = False
 
     def owned_count(self, player):
@@ -7364,29 +7388,40 @@ class RiskGame:
     def material_summary(self, territory):
         return "  ".join(f"{MATERIAL_LABELS[kind]}: {territory.material_stock[kind]}" for kind in MATERIAL_TYPES)
 
-    def add_materials(self, territory, amount):
+    def add_materials(self, territory, amount, kind=None):
         amount = max(0, int(amount))
         if not amount:
             return
+        if kind is not None:
+            territory.material_stock[kind] += amount
+            return
         start = territory.materials % len(MATERIAL_TYPES)
         for i in range(amount):
-            kind = MATERIAL_TYPES[(start + i) % len(MATERIAL_TYPES)]
-            territory.material_stock[kind] += 1
+            slot = MATERIAL_TYPES[(start + i) % len(MATERIAL_TYPES)]
+            territory.material_stock[slot] += 1
 
-    def add_material_bundle(self, territory, bundle):
-        for kind in MATERIAL_TYPES:
-            territory.material_stock[kind] += bundle.get(kind, 0)
+    def add_material_bundle(self, territory, amount):
+        if isinstance(amount, dict):
+            for kind in MATERIAL_TYPES:
+                territory.material_stock[kind] += max(0, int(amount.get(kind, 0)))
+            return
+        self.add_materials(territory, amount)
 
-    def remove_materials(self, territory, amount):
+    def remove_materials(self, territory, amount, kind=None):
         remaining = max(0, int(amount))
-        removed = {kind: 0 for kind in MATERIAL_TYPES}
-        for kind in MATERIAL_TYPES:
+        removed = {material_kind: 0 for material_kind in MATERIAL_TYPES}
+        if kind is not None:
+            moved = min(remaining, territory.material_stock[kind])
+            territory.material_stock[kind] -= moved
+            removed[kind] = moved
+            return removed, moved
+        for material_kind in MATERIAL_TYPES:
             if remaining == 0:
                 break
-            take = min(remaining, territory.material_stock[kind])
-            territory.material_stock[kind] -= take
-            removed[kind] = take
-            remaining -= take
+            moved = min(remaining, territory.material_stock[material_kind])
+            territory.material_stock[material_kind] -= moved
+            removed[material_kind] = moved
+            remaining -= moved
         return removed, amount - remaining
 
     def log(self, message):
@@ -7479,6 +7514,50 @@ class RiskGame:
             self.selected = None
             self.log("Material allocation complete.")
 
+    def closest_owned_territory(self, player, origin_name):
+        owned = self.owned(player)
+        if not owned:
+            return None
+        owned_names = {territory.name for territory in owned}
+        distances = {origin_name: 0}
+        queue = deque([origin_name])
+        while queue:
+            name = queue.popleft()
+            next_distance = distances[name] + 1
+            for neighbor in self.territories[name].neighbors:
+                if neighbor in distances:
+                    continue
+                distances[neighbor] = next_distance
+                queue.append(neighbor)
+        origin = self.territories[origin_name].pos
+        return min(
+            owned,
+            key=lambda territory: (
+                distances.get(territory.name, float("inf")),
+                (territory.pos[0] - origin[0]) ** 2 + (territory.pos[1] - origin[1]) ** 2,
+                territory.name,
+            ),
+        )
+
+    def auto_allocate_capture_materials(self, player, amount, origin_name, next_phase):
+        if isinstance(amount, dict):
+            total = sum(max(0, int(amount.get(kind, 0))) for kind in MATERIAL_TYPES)
+        else:
+            total = max(0, int(amount))
+        destination = self.closest_owned_territory(player, origin_name)
+        if destination is None:
+            self.log(f"{total} materials could not be redistributed; {self.players[player]} has no territories.")
+            self.phase = next_phase
+            return
+        self.add_material_bundle(destination, amount)
+        self.log(
+            f"{self.players[player]} recovered {total} captured materials in "
+            f"{destination.name} (closest to {origin_name})."
+        )
+        self.phase = next_phase
+        self.selected = None
+        self.target = None
+
     def finish_capture_materials(self):
         if self.pending_ferry_cargo is not None:
             self.phase = "ferry_cargo"
@@ -7490,9 +7569,9 @@ class RiskGame:
         self.selected = None
         self.target = None
         if self.pending_capture_materials is not None:
-            player, amount = self.pending_capture_materials
+            player, amount, origin_name = self.pending_capture_materials
             self.pending_capture_materials = None
-            self.start_allocation(player, amount, next_phase)
+            self.auto_allocate_capture_materials(player, amount, origin_name, next_phase)
         else:
             self.phase = next_phase
 
@@ -7513,8 +7592,11 @@ class RiskGame:
         amount = self.ferry_cargo_amount
         moved_bundle, moved = self.remove_materials(source, amount)
         self.add_material_bundle(destination, moved_bundle)
-        self.log(f"Ferry moved {moved} materials from {source.name} to {destination.name}.")
         next_phase = self.ferry_cargo_next_phase
+        if next_phase == "transport_post":
+            self.log(f"Transportation post moved {moved} materials from {source.name} to {destination.name}.")
+        else:
+            self.log(f"Ferry moved {moved} materials from {source.name} to {destination.name}.")
         self.pending_ferry_cargo = None
         self.ferry_cargo_next_phase = None
         self.ferry_cargo_amount = 0
@@ -7524,6 +7606,64 @@ class RiskGame:
             self.phase = "ferry_relocate"
             self.selected = None
             self.target = None
+
+    def max_invasion_count(self, source, destination, reserve):
+        planning_source = replace(source, troops=source.troops.copy())
+        planning_destination = replace(destination, troops=destination.troops.copy())
+        planned = self.plan_capture_movement(planning_source, planning_destination, reserve, float("inf"))
+        return sum(
+            count for kind, count in planned.items()
+            if kind not in SUPPORT_TYPES
+        )
+
+    def plan_capture_movement(self, source, destination, reserve, non_support_limit):
+        moved_counts = {kind: 0 for kind in TROOP_ORDER}
+        remaining = max(0, int(non_support_limit)) if non_support_limit != float("inf") else float("inf")
+        for kind in ("aircraft carrier",) + tuple(kind for kind in TROOP_ORDER if kind != "aircraft carrier"):
+            if not destination.allows(kind):
+                continue
+            available = source.troops[kind] - (1 if kind == reserve else 0)
+            if available <= 0:
+                continue
+            moved = destination.room_for(kind, available)
+            if kind == "aircraft carrier":
+                moved = self.capture_carriers_to_move(source, destination, reserve)
+            if kind not in SUPPORT_TYPES:
+                moved = min(moved, remaining)
+            source.troops[kind] -= moved
+            destination.troops[kind] += moved
+            moved_counts[kind] = moved
+            if kind not in SUPPORT_TYPES and remaining != float("inf"):
+                remaining -= moved
+        return moved_counts
+
+    def adjust_invasion_count(self, amount):
+        if self.phase != "invade" or self.pending_invasion is None:
+            return
+        maximum = self.pending_invasion["max"]
+        if amount == "all":
+            self.pending_invasion["count"] = maximum
+            return
+        self.pending_invasion["count"] = max(1, min(maximum, self.pending_invasion["count"] + amount))
+
+    def confirm_invasion(self):
+        if self.phase != "invade" or self.pending_invasion is None:
+            return
+        invasion = self.pending_invasion
+        source = self.territories[invasion["source"]]
+        destination = self.territories[invasion["destination"]]
+        moved = self.plan_capture_movement(source, destination, invasion["reserve"], invasion["count"])
+        if destination.troops["materials ferry"]:
+            destination.ferries_moved = source.ferries_moved
+            source.ferries_moved = 0
+            self.pending_ferry_cargo = (source.name, destination.name)
+        total = sum(moved[kind] for kind in TROOP_ORDER if kind not in SUPPORT_TYPES)
+        self.log(f"{total} invading troops moved into {destination.name}.")
+        self.pending_invasion = None
+        if self.naval_battle is not None:
+            self.end_naval_battle()
+        else:
+            self.finish_capture_materials()
 
     def relocate_ferry(self):
         if self.phase != "ferry_relocate" or self.selected is None or self.target is None:
@@ -7544,6 +7684,25 @@ class RiskGame:
         self.phase = "ferry_cargo"
         self.log("Choose materials to send with the ferry, then confirm.")
 
+    def transport_materials_via_post(self):
+        if self.phase != "ferry_relocate" or self.selected is None or self.target is None:
+            return
+        source, destination = self.territories[self.selected], self.territories[self.target]
+        if source.owner != self.player or destination.owner != self.player or source == destination:
+            self.log("Choose two different friendly territories.")
+            return
+        adjacent = destination.name in source.neighbors
+        has_post_route = source.transportation_posts > 0 and destination.transportation_posts > 0
+        has_adjacent_route = adjacent and (source.transportation_posts > 0 or destination.transportation_posts > 0)
+        if not (has_post_route or has_adjacent_route):
+            self.log("Use posts on both territories, or include one post on adjacent territories.")
+            return
+        self.pending_ferry_cargo = (source.name, destination.name)
+        self.ferry_cargo_next_phase = "transport_post"
+        self.ferry_cargo_amount = 0
+        self.phase = "ferry_cargo"
+        self.log("Choose materials to transport through transportation posts, then confirm.")
+
     def buy_troop(self):
         if self.phase != "reinforce":
             return
@@ -7552,19 +7711,45 @@ class RiskGame:
             return
         territory = self.territories[self.selected]
         kind = self.troop_type
-        cost = TROOP_TYPES[kind].cost
+        cost = self.troop_cost(territory, kind)
+        material_kind = self.troop_cost_material(kind, territory=territory)
+        can_use_any_material = self.troop_uses_any_material(kind, territory)
         if territory.owner != self.player:
             self.log("Select an owned territory before buying troops.")
         elif not territory.allows(kind):
             self.log(f"{kind.title()} troops cannot be deployed in {territory.name}.")
         elif not territory.room_for(kind, 1):
             self.log(f"{territory.name} already has the maximum of {territory.troops[kind]} {kind} troops.")
-        elif territory.materials < cost:
-            self.log(f"Not enough local materials for {kind} troops (cost {cost}).")
+        elif (territory.materials if can_use_any_material else territory.material_stock[material_kind]) < cost:
+            if can_use_any_material:
+                self.log(f"Not enough local materials for {kind} troops (cost {cost}).")
+            else:
+                self.log(f"Not enough local {material_kind} for {kind} troops (cost {cost}).")
         else:
             territory.troops[kind] += 1
-            self.remove_materials(territory, cost)
-            self.log(f"Bought 1 {kind} in {territory.name} for {cost} materials.")
+            self.remove_materials(territory, cost, kind=None if can_use_any_material else material_kind)
+            self.log(
+                f"Bought 1 {kind} in {territory.name} for {cost} "
+                f"{'materials' if can_use_any_material else material_kind}."
+            )
+
+    def troop_cost(self, territory, kind):
+        base = TROOP_TYPES[kind].cost
+        if kind in ("tank", "infantry"):
+            return base
+        return max(base - 3, base - territory.workshops)
+
+    def troop_uses_any_material(self, kind, territory):
+        return kind == "infantry" or territory.trading_posts > 0
+
+    def troop_cost_material(self, kind, territory=None):
+        if territory is not None and self.troop_uses_any_material(kind, territory):
+            return "materials"
+        if kind == "tank":
+            return "grain"
+        if kind in AIR_TROOPS:
+            return "stone"
+        return "wood"
 
     def buy_supply_depot(self):
         self.buy_infrastructure("supply depot", "supply_depots", SUPPLY_DEPOT_COST)
@@ -7575,6 +7760,21 @@ class RiskGame:
     def buy_hospital(self):
         self.buy_infrastructure("hospital", "hospitals", HOSPITAL_COST)
 
+    def buy_workshop(self):
+        self.buy_infrastructure("workshop", "workshops", WORKSHOP_COST)
+
+    def buy_trading_post(self):
+        self.buy_infrastructure("trading post", "trading_posts", TRADING_POST_COST)
+
+    def buy_transportation_post(self):
+        self.buy_infrastructure("transportation post", "transportation_posts", TRANSPORTATION_POST_COST)
+
+    def can_afford_infrastructure(self, territory, cost):
+        if territory.trading_posts:
+            return territory.materials >= cost
+        split_cost = cost // len(MATERIAL_TYPES)
+        return all(territory.material_stock[kind] >= split_cost for kind in MATERIAL_TYPES)
+
     def buy_infrastructure(self, label, attribute, cost):
         if self.phase != "reinforce":
             self.log(f"A {label} can only be built during reinforcement.")
@@ -7583,10 +7783,15 @@ class RiskGame:
             self.log(f"Select an owned territory before building a {label}.")
             return
         territory = self.territories[self.selected]
-        if territory.materials < cost:
+        if not self.can_afford_infrastructure(territory, cost):
             self.log(f"Not enough local materials for a {label} (cost {cost}).")
             return
-        self.remove_materials(territory, cost)
+        if territory.trading_posts:
+            self.remove_materials(territory, cost)
+        else:
+            split_cost = cost // len(MATERIAL_TYPES)
+            for kind in MATERIAL_TYPES:
+                territory.material_stock[kind] -= split_cost
         setattr(territory, attribute, getattr(territory, attribute) + 1)
         self.log(f"Built a {label} in {territory.name} for {cost} materials.")
 
@@ -7660,7 +7865,7 @@ class RiskGame:
                 continue
             moved_bundle, moved_amount = self.remove_materials(source, take)
             self.add_material_bundle(destination, moved_bundle)
-            moved += take
+            moved += moved_amount
             remaining -= moved_amount
             used_sources += 1
             if remaining == 0:
@@ -7769,6 +7974,8 @@ class RiskGame:
 
     def select(self, name):
         territory = self.territories[name]
+        if self.phase == "invade":
+            return
         if self.phase == "allocate":
             if territory.owner == self.allocation_player:
                 self.selected = name
@@ -7814,10 +8021,11 @@ class RiskGame:
             if territory.owner != self.player:
                 self.log("Choose a friendly territory.")
             elif self.selected is None:
-                if territory.troops["materials ferry"] > territory.ferries_moved:
+                if (territory.troops["materials ferry"] > territory.ferries_moved
+                        or territory.transportation_posts > 0):
                     self.selected = name
                 else:
-                    self.log("Choose a territory with an unmoved ferry.")
+                    self.log("Choose a territory with an unmoved ferry or a transportation post.")
             elif name == self.selected:
                 self.selected = None
                 self.target = None
@@ -8093,36 +8301,42 @@ class RiskGame:
         if defender.armies == defender.troops["materials ferry"] and surviving_attackers:
             old_owner = defender.owner
             if defender.materials:
-                self.pending_capture_materials = (old_owner, defender.materials)
-                defender.materials = 0
+                self.pending_capture_materials = (old_owner, defender.material_stock.copy(), defender.name)
+                defender.material_stock = {kind: 0 for kind in MATERIAL_TYPES}
             destroyed = defender.troops["materials ferry"]
             if destroyed:
                 defender.troops["materials ferry"] = 0
                 defender.ferries_moved = 0
                 self.log(f"{destroyed} defending materials ferries were destroyed.")
             defender.owner = self.player
-            for kind in ("aircraft carrier",) + tuple(kind for kind in TROOP_ORDER if kind != "aircraft carrier"):
-                if defender.allows(kind):
-                    moved = source.troops[kind] - (1 if kind == reserve else 0)
-                    moved = defender.room_for(kind, moved)
-                    if kind == "aircraft carrier":
-                        moved = self.capture_carriers_to_move(source, defender, reserve)
-                    source.troops[kind] -= moved
-                    defender.troops[kind] += moved
-            if defender.troops["materials ferry"]:
-                defender.ferries_moved = source.ferries_moved
-                source.ferries_moved = 0
-                self.pending_ferry_cargo = (source.name, defender.name)
+            max_invaders = self.max_invasion_count(source, defender, reserve)
+            self.selected = source.name
+            self.target = defender.name
             self.log(f"{self.players[self.player]} captured {defender.name}!")
             if self.owned_count(old_owner) == 0:
                 self.log(f"{self.players[old_owner]} has been eliminated.")
             if self.owned_count(self.player) == len(self.territories):
                 self.winner = self.player
                 self.log(f"{self.players[self.player]} conquered the world!")
-            if self.naval_battle is not None:
-                self.end_naval_battle()
+            if max_invaders <= 0:
+                self.log("No eligible invading troops can move into the captured territory.")
+                if self.naval_battle is not None:
+                    self.end_naval_battle()
+                else:
+                    self.finish_capture_materials()
+                return
+            self.pending_invasion = {
+                "source": source.name,
+                "destination": defender.name,
+                "reserve": reserve,
+                "max": max_invaders,
+                "count": max_invaders,
+            }
+            self.phase = "invade"
+            if self.manual_invasion_after_capture:
+                self.log(f"Choose how many troops invade {defender.name}.")
             else:
-                self.finish_capture_materials()
+                self.confirm_invasion()
 
     def fortify(self):
         if self.phase != "fortify" or self.selected is None or self.target is None:
@@ -8308,33 +8522,38 @@ def draw_territory_connections(surface, territories, zoom, offset):
                                  map_to_screen(end, zoom, offset), 2)
 
 
-def draw_materials_and_continents(surface, game):
-    text(surface, "TABLE", (PANEL_RECT.x + 20, PANEL_RECT.y + 198), 14, MUTED)
-    text(surface, "MAT", (PANEL_RECT.x + 193, PANEL_RECT.y + 198), 12, MUTED)
-    text(surface, "LAND", (PANEL_RECT.x + 247, PANEL_RECT.y + 198), 12, MUTED)
-    y = PANEL_RECT.y + 220
+def draw_materials_and_continents(surface, game, top_y=PANEL_RECT.y + 198, bottom_y=PANEL_RECT.y + 488):
+    row_count = game.player_count + len(CONTINENT_BONUSES)
+    available = max(120, bottom_y - top_y)
+    row_h = min(19, max(13, (available - 50) // max(1, row_count)))
+    continent_row_h = max(12, row_h - 1)
+    circle_radius = max(4, min(6, row_h // 3))
+    text(surface, "TABLE", (PANEL_RECT.x + 20, top_y), 14, MUTED)
+    text(surface, "MAT", (PANEL_RECT.x + 193, top_y), 12, MUTED)
+    text(surface, "LAND", (PANEL_RECT.x + 247, top_y), 12, MUTED)
+    y = top_y + 22
     for i in range(game.player_count):
         owned = game.owned_count(i)
-        pygame.draw.circle(surface, PLAYER_COLORS[i], (PANEL_RECT.x + 29, y + 9), 6)
-        text(surface, game.players[i], (PANEL_RECT.x + 44, y), 16,
+        pygame.draw.circle(surface, PLAYER_COLORS[i], (PANEL_RECT.x + 29, y + row_h // 2), circle_radius)
+        text(surface, game.players[i], (PANEL_RECT.x + 44, y), 15,
              PLAYER_COLORS[i] if i == game.player else TEXT)
-        text(surface, game.material_total(i), (PANEL_RECT.x + 193, y), 16, MUTED)
-        text(surface, f"{owned:02d}", (PANEL_RECT.x + 245, y), 16, MUTED)
-        y += 20
+        text(surface, game.material_total(i), (PANEL_RECT.x + 193, y), 15, MUTED)
+        text(surface, f"{owned:02d}", (PANEL_RECT.x + 245, y), 15, MUTED)
+        y += row_h
 
-    y += 7
+    y += 6
     text(surface, "CONTINENTS", (PANEL_RECT.x + 20, y), 14, MUTED)
-    y += 24
+    y += 22
     for continent, bonus in CONTINENT_BONUSES.items():
         owner = None
         members = [t for t in game.territories.values() if t.continent == continent]
         if members and all(t.owner == members[0].owner for t in members):
             owner = members[0].owner
-        pygame.draw.circle(surface, CONTINENT_COLORS[continent], (PANEL_RECT.x + 27, y + 8), 6)
-        text(surface, continent, (PANEL_RECT.x + 42, y), 15, TEXT if owner == game.player else MUTED)
-        text(surface, f"+{bonus}", (PANEL_RECT.x + 254, y), 15,
+        pygame.draw.circle(surface, CONTINENT_COLORS[continent], (PANEL_RECT.x + 27, y + continent_row_h // 2), circle_radius)
+        text(surface, continent, (PANEL_RECT.x + 42, y), 14, TEXT if owner == game.player else MUTED)
+        text(surface, f"+{bonus}", (PANEL_RECT.x + 254, y), 14,
              PLAYER_COLORS[owner] if owner is not None else MUTED)
-        y += 18
+        y += continent_row_h
 
 
 def draw_troop_panel(surface, game, buttons):
@@ -8349,7 +8568,8 @@ def draw_troop_panel(surface, game, buttons):
         acting_player = game.player
     current_color = PLAYER_COLORS[acting_player]
     heading = ("CHOOSE RETREAT" if game.phase == "retreat" else
-               "ALLOCATE MATERIALS" if game.phase == "allocate" else "YOUR TURN")
+               "ALLOCATE MATERIALS" if game.phase == "allocate" else
+               "CHOOSE INVASION" if game.phase == "invade" else "YOUR TURN")
     text(surface, heading,
          (PANEL_RECT.x + 20, PANEL_RECT.y + 19), 15, ACCENT)
     text(surface, game.players[acting_player], (PANEL_RECT.x + 20, PANEL_RECT.y + 41), 29, current_color)
@@ -8360,9 +8580,11 @@ def draw_troop_panel(surface, game, buttons):
     pygame.draw.rect(surface, PANEL_LIGHT, card_rect, border_radius=12)
     pygame.draw.rect(surface, (58, 82, 103), card_rect, 1, border_radius=12)
     resource_label = ("STARTING ARMIES" if game.phase == "setup" else
-                      "TO ALLOCATE" if game.phase == "allocate" else "LOCAL RESOURCES")
+                      "TO ALLOCATE" if game.phase == "allocate" else
+                      "TO INVADE" if game.phase == "invade" else "LOCAL RESOURCES")
     resource_value = (game.pool if game.phase == "setup" else
                       game.unallocated_materials if game.phase == "allocate" else
+                      game.pending_invasion["count"] if game.phase == "invade" else
                       game.territories[game.selected].materials if game.selected else "-")
     text(surface, resource_label, (PANEL_RECT.x + 30, PANEL_RECT.y + 128), 13, MUTED)
     text(surface, resource_value,
@@ -8371,7 +8593,7 @@ def draw_troop_panel(surface, game, buttons):
     selected_text = game.selected or "None"
     text(surface, selected_text[:17], (PANEL_RECT.x + 154, PANEL_RECT.y + 148), 16, TEXT)
 
-    draw_materials_and_continents(surface, game)
+    draw_materials_and_continents(surface, game, PANEL_RECT.y + 198, PANEL_RECT.y + 488)
 
     log_y = PANEL_RECT.y + 492
     text(surface, "BATTLE LOG", (PANEL_RECT.x + 20, log_y), 14, MUTED)
@@ -8409,10 +8631,21 @@ def draw_troop_panel(surface, game, buttons):
         for label, rect in buttons["material_amount"]:
             draw_button(surface, rect, label, game.selected is not None and available > 0, accent=True, small=True)
         draw_button(surface, buttons["material_cancel"], "CANCEL", small=True)
+    elif game.phase == "invade":
+        invasion = game.pending_invasion
+        text(surface, f"From: {invasion['source']}", (PANEL_RECT.x + 20, control_y), 14, MUTED)
+        text(surface, f"To: {invasion['destination']}", (PANEL_RECT.x + 20, control_y + 20), 14, MUTED)
+        text(surface, f"Invading troops: {invasion['count']} / {invasion['max']}",
+             (PANEL_RECT.x + 20, control_y + 40), 15, TEXT)
+        for label, rect in buttons["ferry_amount"]:
+            draw_button(surface, rect, label, accent=True, small=True)
+        draw_button(surface, buttons["invade_confirm"], "CONFIRM", accent=True, small=True)
     elif game.phase == "ferry_relocate":
-        text(surface, "Select a ferry, then any friendly territory.", (PANEL_RECT.x + 20, control_y), 14, MUTED)
+        text(surface, "Select a source and destination.", (PANEL_RECT.x + 20, control_y), 14, MUTED)
         text(surface, f"Destination: {game.target or 'None'}", (PANEL_RECT.x + 20, control_y + 20), 14, TEXT)
         draw_button(surface, buttons["fortify"], "MOVE FERRY", game.target is not None, accent=True, small=True)
+        draw_button(surface, buttons["transport_post"], "TRANSPORT MATERIALS",
+                    game.target is not None, accent=True, small=True)
         draw_button(surface, buttons["end_fortify"], "FINISH FERRIES", small=True)
     elif game.phase == "ferry_cargo":
         source = game.territories[game.pending_ferry_cargo[0]]
@@ -8425,14 +8658,21 @@ def draw_troop_panel(surface, game, buttons):
         draw_button(surface, buttons["ferry_confirm"], "CONFIRM", accent=True, small=True)
     elif game.phase == "reinforce":
         spec = TROOP_TYPES[game.troop_type]
+        selected_territory = game.territories[game.selected] if game.selected else None
+        material_kind = game.troop_cost_material(game.troop_type, territory=selected_territory)
+        active_cost = (
+            game.troop_cost(selected_territory, game.troop_type)
+            if selected_territory is not None and selected_territory.owner == game.player
+            else spec.cost
+        )
         if game.troop_type == "submarine":
-            detail = "15 materials, +1 die vs battleships"
+            detail = f"{active_cost} {material_kind}, +1 die vs battleships"
         elif game.troop_type == "aircraft carrier":
-            detail = "18 materials, +3 shared air spaces"
+            detail = f"{active_cost} {material_kind}, +3 shared air spaces"
         elif game.troop_type == "materials ferry":
-            detail = "3 materials, moves materials"
+            detail = f"{active_cost} {material_kind}, moves materials"
         else:
-            detail = f"{spec.cost} materials, {spec.attack_dice} ATK / {spec.defense_dice} DEF"
+            detail = f"{active_cost} {material_kind}, {spec.attack_dice} ATK / {spec.defense_dice} DEF"
         text(surface, f"{game.troop_type.title()}: {detail}",
              (PANEL_RECT.x + 20, control_y), 14, MUTED)
         for kind, rect in buttons["troop_type"]:
@@ -8491,48 +8731,80 @@ def draw_infrastructure_panel(surface, game, buttons):
     pygame.draw.rect(surface, PANEL, PANEL_RECT, border_radius=18)
     pygame.draw.rect(surface, (53, 74, 96), PANEL_RECT, 1, border_radius=18)
     text(surface, "INFRASTRUCTURE", (PANEL_RECT.x + 20, PANEL_RECT.y + 19), 22, ACCENT)
-    text(surface, "Supply depot: 24 materials, +1 troop limits",
+    text(surface, "Supply depot: 24 (8 each), +1 troop limits",
          (PANEL_RECT.x + 20, PANEL_RECT.y + 55), 17, MUTED)
-    text(surface, "Factory: 30 materials, +2 allocatable",
+    text(surface, "Factory: 30 (10 each), +3 materials allocatable",
          (PANEL_RECT.x + 20, PANEL_RECT.y + 77), 17, MUTED)
-    text(surface, "Hospital: 24, defensive infantry evacuation",
+    text(surface, "Hospital: 24 (8 each), defensive infantry evacuation",
          (PANEL_RECT.x + 20, PANEL_RECT.y + 99), 16, MUTED)
-    text(surface, "SELECTED TERRITORY", (PANEL_RECT.x + 20, PANEL_RECT.y + 116), 14, MUTED)
-    text(surface, game.selected or "None", (PANEL_RECT.x + 20, PANEL_RECT.y + 140), 20, TEXT)
-    text(surface, f"{game.phase.upper()} PHASE", (PANEL_RECT.x + 20, PANEL_RECT.y + 180), 15, MUTED)
-    draw_materials_and_continents(surface, game)
+    text(surface, "Workshop: 36 (12 each), -1 non-tank/inf troop cost",
+         (PANEL_RECT.x + 20, PANEL_RECT.y + 121), 15, MUTED)
+    text(surface, "Trading post: 30 (10 each), materials usable for anything",
+         (PANEL_RECT.x + 20, PANEL_RECT.y + 141), 15, MUTED)
+    text(surface, "Transportation post: 30 (10 each), ferry transfer",
+         (PANEL_RECT.x + 20, PANEL_RECT.y + 159), 15, MUTED)
+    text(surface, "SELECTED TERRITORY", (PANEL_RECT.x + 20, PANEL_RECT.y + 176), 14, MUTED)
+    text(surface, game.selected or "None", (PANEL_RECT.x + 20, PANEL_RECT.y + 200), 20, TEXT)
+    text(surface, f"{game.phase.upper()} PHASE", (PANEL_RECT.x + 20, PANEL_RECT.y + 224), 15, MUTED)
+    draw_materials_and_continents(surface, game, PANEL_RECT.y + 246, PANEL_RECT.y + 474)
     territory = game.territories[game.selected] if game.selected else None
+    can_afford_depot = bool(territory and game.can_afford_infrastructure(territory, SUPPLY_DEPOT_COST))
+    can_afford_factory = bool(territory and game.can_afford_infrastructure(territory, FACTORY_COST))
+    can_afford_hospital = bool(territory and game.can_afford_infrastructure(territory, HOSPITAL_COST))
+    can_afford_workshop = bool(territory and game.can_afford_infrastructure(territory, WORKSHOP_COST))
+    can_afford_trading_post = bool(territory and game.can_afford_infrastructure(territory, TRADING_POST_COST))
+    can_afford_transport_post = bool(
+        territory and game.can_afford_infrastructure(territory, TRANSPORTATION_POST_COST)
+    )
     text(surface, f"Supply depots: {territory.supply_depots if territory else '-'}",
-         (PANEL_RECT.x + 20, PANEL_RECT.y + 510), 17, TEXT)
+         (PANEL_RECT.x + 20, PANEL_RECT.y + 486), 17, TEXT)
     text(surface, f"Factories: {territory.factories if territory else '-'}",
-         (PANEL_RECT.x + 20, PANEL_RECT.y + 530), 17, TEXT)
+         (PANEL_RECT.x + 20, PANEL_RECT.y + 504), 17, TEXT)
     text(surface, f"Hospitals: {territory.hospitals if territory else '-'}",
-         (PANEL_RECT.x + 20, PANEL_RECT.y + 550), 17, TEXT)
+         (PANEL_RECT.x + 20, PANEL_RECT.y + 522), 17, TEXT)
+    text(surface, f"Workshops: {territory.workshops if territory else '-'}",
+         (PANEL_RECT.x + 20, PANEL_RECT.y + 540), 17, TEXT)
+    text(surface, f"Trading posts: {territory.trading_posts if territory else '-'}",
+         (PANEL_RECT.x + 20, PANEL_RECT.y + 558), 17, TEXT)
+    text(surface, f"Transportation posts: {territory.transportation_posts if territory else '-'}",
+         (PANEL_RECT.x + 20, PANEL_RECT.y + 576), 17, TEXT)
     text(surface, f"Local materials: {territory.materials if territory else '-'}",
-         (PANEL_RECT.x + 20, PANEL_RECT.y + 570), 17, TEXT)
+         (PANEL_RECT.x + 20, PANEL_RECT.y + 594), 17, TEXT)
     if territory:
         text(surface, game.material_summary(territory),
-             (PANEL_RECT.x + 20, PANEL_RECT.y + 590), 14, MUTED)
+             (PANEL_RECT.x + 20, PANEL_RECT.y + 612), 14, MUTED)
     instruction = ("Build during reinforcement." if game.phase != "reinforce" else
                    "Select an owned territory." if territory is None or territory.owner != game.player else
-                   "Insufficient local materials." if territory.materials < SUPPLY_DEPOT_COST else
+                   "Insufficient local materials." if not can_afford_depot else
                    "Check costs above.")
     text(surface, instruction,
-         (PANEL_RECT.x + 20, PANEL_RECT.y + 612), 15, MUTED)
+         (PANEL_RECT.x + 20, PANEL_RECT.y + 628), 15, MUTED)
     draw_button(surface, buttons["buy_depot"], "BUILD SUPPLY DEPOT",
                 game.phase == "reinforce" and territory is not None and territory.owner == game.player
-                and territory.materials >= SUPPLY_DEPOT_COST,
+                and can_afford_depot,
                 accent=True, small=True)
     draw_button(surface, buttons["buy_factory"], "BUILD FACTORY",
                 game.phase == "reinforce" and territory is not None and territory.owner == game.player
-                and territory.materials >= FACTORY_COST,
+                and can_afford_factory,
                 accent=True, small=True)
     draw_button(surface, buttons["buy_hospital"], "BUILD HOSPITAL",
                 game.phase == "reinforce" and territory is not None and territory.owner == game.player
-                and territory.materials >= HOSPITAL_COST,
+                and can_afford_hospital,
+                accent=True, small=True)
+    draw_button(surface, buttons["buy_workshop"], "BUILD WORKSHOP",
+                game.phase == "reinforce" and territory is not None and territory.owner == game.player
+                and can_afford_workshop,
+                accent=True, small=True)
+    draw_button(surface, buttons["buy_trading_post"], "BUILD TRADING POST",
+                game.phase == "reinforce" and territory is not None and territory.owner == game.player
+                and can_afford_trading_post,
+                accent=True, small=True)
+    draw_button(surface, buttons["buy_transportation_post"], "BUILD TRANSPORT POST",
+                game.phase == "reinforce" and territory is not None and territory.owner == game.player
+                and can_afford_transport_post,
                 accent=True, small=True)
     text(surface, "Switch to Troops for other controls.",
-         (PANEL_RECT.x + 20, PANEL_RECT.y + 720), 15, MUTED)
+         (PANEL_RECT.x + 20, PANEL_RECT.y + 752), 15, MUTED)
 
 
 def draw_panel_tabs(surface, buttons, panel_view):
@@ -8615,11 +8887,13 @@ def draw_board(surface, game, buttons, mouse_pos, zoom=1.0, offset=(0, 0), panel
         terrain = "Ocean" if territory.is_ocean else "Land"
         lines = [
             f"{territory.name} ({terrain})",
-            f"Materials: {territory.materials}",
             game.material_summary(territory),
             f"Supply depots: {territory.supply_depots}",
             f"Factories: {territory.factories}",
             f"Hospitals: {territory.hospitals}",
+            f"Workshops: {territory.workshops}",
+            f"Trading posts: {territory.trading_posts}",
+            f"Transportation posts: {territory.transportation_posts}",
             "  ".join(f"{kind.title()}: {territory.troops[kind]}" for kind in TROOP_ORDER[:3]),
             "  ".join(f"{kind.title()}: {territory.troops[kind]}" for kind in TROOP_ORDER[3:6]),
             f"Aircraft carriers: {territory.troops['aircraft carrier']}  Ferries: {territory.troops['materials ferry']}",
@@ -8657,18 +8931,23 @@ def make_buttons():
         ],
         "end_reinforce": pygame.Rect(x, PANEL_RECT.y + 720, 270, 32),
         "buy": pygame.Rect(x, PANEL_RECT.y + 665, 130, 30),
-        "buy_depot": pygame.Rect(x, PANEL_RECT.y + 620, 270, 29),
-        "buy_factory": pygame.Rect(x, PANEL_RECT.y + 653, 270, 29),
-        "buy_hospital": pygame.Rect(x, PANEL_RECT.y + 686, 270, 29),
+        "buy_depot": pygame.Rect(x, PANEL_RECT.y + 638, 270, 21),
+        "buy_factory": pygame.Rect(x, PANEL_RECT.y + 659, 270, 21),
+        "buy_hospital": pygame.Rect(x, PANEL_RECT.y + 680, 270, 21),
+        "buy_workshop": pygame.Rect(x, PANEL_RECT.y + 701, 270, 21),
+        "buy_trading_post": pygame.Rect(x, PANEL_RECT.y + 722, 270, 21),
+        "buy_transportation_post": pygame.Rect(x, PANEL_RECT.y + 743, 270, 21),
         "transfer": pygame.Rect(x + 140, PANEL_RECT.y + 665, 130, 30),
         "material_amount": [(label, pygame.Rect(x + i * 70, PANEL_RECT.y + 651, 64, 32))
                             for i, label in enumerate(("+1", "+10", "ALL"))],
         "material_cancel": pygame.Rect(x, PANEL_RECT.y + 696, 130, 32),
+        "invade_confirm": pygame.Rect(x, PANEL_RECT.y + 696, 130, 32),
         "troop_type": [(kind, pygame.Rect(x + i * 34, PANEL_RECT.y + 631, 32, 30))
                        for i, kind in enumerate(TROOP_ORDER)],
         "ferry_amount": [(label, pygame.Rect(x + i * 54, PANEL_RECT.y + 655, 50, 30))
                          for i, label in enumerate(("-10", "-1", "+1", "+10", "ALL"))],
         "ferry_confirm": pygame.Rect(x, PANEL_RECT.y + 697, 130, 32),
+        "transport_post": pygame.Rect(x + 140, PANEL_RECT.y + 631, 130, 30),
         "roll": pygame.Rect(x, PANEL_RECT.y + 669, 130, 37),
         "end_attack": pygame.Rect(x + 140, PANEL_RECT.y + 669, 130, 37),
         "fortify_count": [(i, pygame.Rect(x + (i - 1) * 47, PANEL_RECT.y + 666, 39, 30))
@@ -8763,6 +9042,7 @@ def main():
                     for rect, count in menu_buttons:
                         if rect.collidepoint(event.pos):
                             game = RiskGame(count)
+                            game.manual_invasion_after_capture = True
                             break
                 else:
                     tab = next((view for view, _, rect in buttons["panel_tabs"]
@@ -8783,6 +9063,12 @@ def main():
                             game.buy_factory()
                         elif buttons["buy_hospital"].collidepoint(event.pos):
                             game.buy_hospital()
+                        elif buttons["buy_workshop"].collidepoint(event.pos):
+                            game.buy_workshop()
+                        elif buttons["buy_trading_post"].collidepoint(event.pos):
+                            game.buy_trading_post()
+                        elif buttons["buy_transportation_post"].collidepoint(event.pos):
+                            game.buy_transportation_post()
                         continue
                     if game.phase in ("allocate", "transfer"):
                         phase = game.phase
@@ -8790,7 +9076,7 @@ def main():
                             if rect.collidepoint(event.pos):
                                 amount = {"+1": 1, "+10": 10, "ALL": (
                                     game.unallocated_materials if phase == "allocate" else
-                                    game.connected_material_pool(game.selected) if game.selected else 0
+                                    game.connected_material_pool(game.selected) if phase == "transfer" and game.selected else 0
                                 )}[label]
                                 if phase == "allocate":
                                     game.allocate_materials(amount)
@@ -8799,6 +9085,12 @@ def main():
                         if phase == "transfer" and buttons["material_cancel"].collidepoint(event.pos):
                             game.phase = "reinforce"
                             game.target = None
+                    elif game.phase == "invade":
+                        for label, rect in buttons["ferry_amount"]:
+                            if rect.collidepoint(event.pos):
+                                game.adjust_invasion_count("all" if label == "ALL" else int(label))
+                        if buttons["invade_confirm"].collidepoint(event.pos):
+                            game.confirm_invasion()
                     elif game.phase == "ferry_cargo":
                         for label, rect in buttons["ferry_amount"]:
                             if rect.collidepoint(event.pos):
@@ -8808,6 +9100,8 @@ def main():
                     elif game.phase == "ferry_relocate":
                         if buttons["fortify"].collidepoint(event.pos):
                             game.relocate_ferry()
+                        elif buttons["transport_post"].collidepoint(event.pos):
+                            game.transport_materials_via_post()
                         elif buttons["end_fortify"].collidepoint(event.pos):
                             game.phase = "fortify"
                             game.selected = None
