@@ -8511,7 +8511,6 @@ def draw_menu(surface, blitz=False):
     shadow = title_font.render("RISK", True, (36, 67, 83))
     surface.blit(shadow, (108, 176))
     surface.blit(title, (104, 170))
-    pygame.draw.rect(surface, ACCENT, pygame.Rect(110, 251, 115, 3), border_radius=2)
     text(surface, "A strategic game of territory, timing, and a little luck.", (110, 251), 25, MUTED)
     text(surface, "Conquer every territory to win.", (110, 293), 21, MUTED)
     card = pygame.Rect(110, 380, 660, 240)
