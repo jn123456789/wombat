@@ -729,7 +729,7 @@ class BlitzTests(unittest.TestCase):
         create_game.assert_called_once_with(2, blitz=True)
         self.assertTrue(game.manual_invasion_after_capture)
 
-    def test_blitz_doubles_generated_income_and_recovered_materials_not_transfers(self):
+    def test_blitz_doubles_income_but_not_transferred_or_recovered_materials(self):
         standard = main.RiskGame(2)
         blitz = main.RiskGame(2, blitz=True)
         for game in (standard, blitz):
@@ -757,7 +757,7 @@ class BlitzTests(unittest.TestCase):
         with patch.object(main.random, "randint", side_effect=[6] * 3 + [1] * 3):
             blitz.roll_attack()
         self.assertEqual(destination.material_stock,
-                         {kind: before[kind] + value * 2 for kind, value in
+                         {kind: before[kind] + value for kind, value in
                           {"wood": 2, "stone": 3, "grain": 4}.items()})
 
     def test_blitz_removes_capacity_limits_and_carrier_restrictions(self):
