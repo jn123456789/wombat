@@ -5,10 +5,19 @@ Run the game with `uv run main.py` after installing the dependencies from
 Use the tabs at the right edge to switch between the troop controls and an
 infrastructure view showing player material totals and continent bonuses.
 Return to **Troops** to use the game controls.
+On the home page, toggle **Blitz Round** before choosing the player count
+to play with double generated and recovered materials and no per-territory
+troop limits. Blitz also doubles starting armies, limits infrastructure to
+trading posts and workshops, removes aircraft carriers from the troop menu, and
+lets same-type troops team up in groups of up to three. Moving or allocating
+existing materials does not double them. All troops can enter ocean territories
+in Blitz, but ocean-only troops still cannot enter land.
 Between turns, click the next player's popup to continue. The popup also
 appears when starting-army placement passes to another player.
 
 ## Infrastructure
+
+Blitz rounds allow only workshops and trading posts.
 
 During reinforcement, select an owned territory, open **Infrastructure** and
 build a supply depot for 24 materials stored in that territory (8 wood, 8
@@ -30,11 +39,14 @@ territory, their owner can send them to any other friendly land territory
 instead. If none exists, they are lost. Hospitals do not protect attacking
 infantry or prevent bomber bonus casualties. Hospitals stay in a captured
 territory; additional hospitals have no extra effect.
+Retreating defending bombers also use a hospital to reach a distant friendly
+territory with room when no adjacent destination is available.
 
 Build a workshop for 36 local materials (12 wood, 12 stone, 12 grain). Each workshop in a territory reduces
 the local purchase cost of every troop type by one, except tanks and infantry.
 The reduced cost cannot go below three less than that troop's normal cost.
-Workshops remain in captured
+In Blitz, each workshop reduces eligible costs by two, up to a total reduction
+of four. Workshops remain in captured
 territories.
 
 Build a trading post for 30 local materials (10 wood, 10 stone, 10 grain).
@@ -84,26 +96,27 @@ closest remaining territory; if they have none, those materials are lost.
 | Aircraft carrier | 18 | 0 | 0 | Ocean | 3 |
 | Materials ferry | 3 | 0 | 0 | Either | Unlimited |
 
-Limits apply during setup, purchases, fortification, capture and retreats.
+In standard games, limits apply during setup, purchases, fortification, capture
+and retreats. Blitz rounds have no troop limits.
 Fortification moves only as many troops as fit. Retreating bombers and
 battleships can be distributed among eligible territories with room; troops
 that cannot find room are lost.
 
-Each aircraft carrier provides three shared extra spaces for fighter planes
+In standard games, each aircraft carrier provides three shared extra spaces for fighter planes
 and bombers in its ocean territory, beyond their respective limits of
 five and four plus any depot bonuses. Carriers do not fight and cannot hold or capture a territory
 without another troop that can do so. A carrier cannot be fortified away if
 the remaining aircraft would exceed the available capacity.
 
 Ocean territories are Hawaii and the three trenches; all other territories are land.
-Hawaii remains part of North America for continent bonuses.
+Ocean territories do not count toward control of any continent.
 Land territory borders follow the coastlines; the four ocean territories
 appear as separate hexagonal regions. Click a colored region or its troop
 marker to select it. Land-to-land connections require the rendered territories
 to share a border, except that Iceland retains its original connections and
 Argentina connects to Antarctic Peninsula, Wilkes Land to Eastern Australia,
 South Africa to Enderby Land, North Africa to Brazil, Congo to Egypt, and
-Mongolia to Afghanistan. These connections
+Mongolia to Afghanistan, and Kamchatka to Alaska. These connections
 also govern transfers, fortification, and infantry retreats. Ocean connections
 are unchanged. Lines connect adjacent territories; lines ending at opposite map
 edges continue across the map seam.
@@ -142,6 +155,20 @@ surviving defending infantry unit after all duels are complete.
 Each troop rolls its attack or defense dice, and the higher total wins;
 ties favor the defender. The losing troop is removed.
 
+Unmatched infantry reinforce infantry already matched against tanks, split
+as evenly as possible with at most two extra infantry per matchup. Each
+infantry in the group rolls its die, and the dice are totaled together.
+If the group loses, all its infantry are lost; defending hospitals still
+evacuate the whole group instead.
+
+In Blitz, after all possible one-on-one matchups are assigned, unmatched
+combat troops reinforce matchups involving their own troop type. Reinforcements
+are divided as evenly as possible among those matchups, up to three troops per
+side. Each contributes its dice, and every member of a losing group dies.
+Existing pairing restrictions still apply; defending bombers and support units
+do not fight. Each winning attacking bomber in a group against tanks eliminates
+one defending infantry after the duels.
+
 After the duels, unmatched infantry facing surviving enemies with no tanks
 must retreat. Their owner chooses an adjacent friendly land territory
 for all of those infantry. If none is available, the infantry are lost without
@@ -151,17 +178,19 @@ attacking infantry do not retreat if the enemy territory is empty, and can
 capture it. The attacking garrison does not participate or retreat.
 
 Defending bombers do not fight. Once all other defenders have been defeated
-or retreated, surviving attackers force the bombers to retreat to any other
-friendly territories chosen by their owner, even across the map. If there is
-not enough room, the remaining bombers are lost. If no attackers survive,
-the bombers stay and hold the territory.
+or retreated, surviving attackers force the bombers to retreat to adjacent
+friendly territories with room, chosen by their owner. A hospital permits a
+distant friendly destination if no adjacent one is available. If there is
+no eligible destination or not enough room, the remaining bombers are lost.
+If no attackers survive, the bombers stay and hold the territory.
 
 Submarines are ocean-only support troops and do not duel. Each participating
 submarine adds one attack die to every duel against a defending battleship;
 each defending submarine adds one defense die to every duel against an
 attacking battleship. The bonus does not apply against other troop types and
-stacks for every participating submarine. The base limit is two submarines
-per territory; supply depots increase that limit.
+stacks for every participating submarine. In standard games, the base limit
+is two submarines per territory; supply depots increase that limit.
+In Blitz, each participating submarine adds three dice per applicable duel.
 
 When all non-support defenders are gone and non-support attackers survive,
 defending submarines retreat one at a time to other friendly ocean territories
@@ -171,8 +200,9 @@ Defending aircraft carriers retreat in the same way after submarines.
 
 If defenders remain, press **Battle** again to fight another round. If all defenders are defeated or retreat,
 choose how many eligible survivors invade the captured territory (up to its
-capacity); any excess aircraft stay in the source. Fighter planes and bombers
-can capture and hold territories by themselves.
+capacity) by typing a number in the invasion field; any excess aircraft stay
+in the source. Fighter planes and bombers can capture and hold territories by
+themselves.
 
 During fortification, select two adjacent owned territories, choose a troop
 type and a count, and press **Fortify**. You can fortify repeatedly in the
@@ -188,7 +218,7 @@ or continues, they and the materials remain at the source. Attack movement
 does not use a ferry's relocation.
 
 After ending attacks and before fortification, relocate each ferry at most
-once to any other friendly territory. Select its source and destination,
+once (three times in Blitz) to any other friendly territory. Select its source and destination,
 press **Move Ferry**, choose the material amount, and confirm. Ferries can
 carry any amount of local materials, including materials transferred earlier
 in the turn. Materials merge into the destination's local balance immediately.
