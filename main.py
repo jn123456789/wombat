@@ -7380,6 +7380,7 @@ class RiskGame:
         self.naval_battle = None
         self.naval_selection = {}
         self.unallocated_materials = 0
+        self.pending_income = [0] * player_count
         self.allocation_player = None
         self.allocation_next_phase = None
         self.pending_capture_materials = None
@@ -7477,17 +7478,30 @@ class RiskGame:
         self.phase = "reinforce"
         self.selected = None
         self.target = None
+        for territory in self.owned(self.player):
+            territory.ferries_moved = 0
+            territory.ferry_moves = [0] * territory.troops["materials ferry"]
+        if self.blitz:
+            for player in range(self.player_count):
+                if player != self.player and self.owned_count(player):
+                    self.pending_income[player] += self.generate_income(player)
+            extra = self.pending_income[self.player]
+            self.pending_income[self.player] = 0
+        else:
+            extra = self.generate_income(self.player)
+        if extra:
+            self.start_allocation(self.player, extra, "reinforce")
+
+    def generate_income(self, player):
         bonus = sum(
             CONTINENT_BONUSES[continent]
             for continent in CONTINENT_BONUSES
-            if self.continent_owner(continent) == self.player
+            if self.continent_owner(continent) == player
         )
-        owned = self.owned(self.player)
+        owned = self.owned(player)
         owned_oceans = {territory.name for territory in owned if territory.is_ocean}
         local_income = 0
         for territory in owned:
-            territory.ferries_moved = 0
-            territory.ferry_moves = [0] * territory.troops["materials ferry"]
             if territory.is_ocean:
                 continue
             ocean_boost = sum(
@@ -7500,9 +7514,8 @@ class RiskGame:
             local_income += sum(bundle.values())
         factory_income = 0 if self.blitz else FACTORY_PRODUCTION * sum(territory.factories for territory in owned)
         extra = (max(0, 9 - len(owned)) + bonus + factory_income) * (2 if self.blitz else 1)
-        self.log(f"{self.players[self.player]}: {local_income} local materials and {extra} bonus materials.")
-        if extra:
-            self.start_allocation(self.player, extra, "reinforce")
+        self.log(f"{self.players[player]}: {local_income} local materials and {extra} bonus materials.")
+        return extra
 
     def start_allocation(self, player, amount, next_phase):
         if not self.owned(player):
@@ -7737,7 +7750,7 @@ class RiskGame:
 
     def transport_materials_via_post(self):
         if self.blitz:
-            self.log("Infrastructure is unavailable in Blitz rounds.")
+            self.log("Infrastructure is unavailable in Blitz Chaos games.")
             return
         if self.phase != "ferry_relocate" or self.selected is None or self.target is None:
             return
@@ -7771,7 +7784,7 @@ class RiskGame:
         if territory.owner != self.player:
             self.log("Select an owned territory before buying troops.")
         elif self.blitz and kind == "aircraft carrier":
-            self.log("Aircraft carriers are unavailable in Blitz rounds.")
+            self.log("Aircraft carriers are unavailable in Blitz Chaos games.")
         elif not territory.allows(kind):
             self.log(f"{kind.title()} troops cannot be deployed in {territory.name}.")
         elif not territory.room_for(kind, 1):
@@ -7834,7 +7847,7 @@ class RiskGame:
 
     def buy_infrastructure(self, label, attribute, cost):
         if self.blitz and attribute not in ("workshops", "trading_posts"):
-            self.log("Only workshops and trading posts are available in Blitz rounds.")
+            self.log("Only workshops and trading posts are available in Blitz Chaos games.")
             return
         if self.phase != "reinforce":
             self.log(f"A {label} can only be built during reinforcement.")
@@ -8412,6 +8425,7 @@ class RiskGame:
             self.target = defender.name
             self.log(f"{self.players[self.player]} captured {defender.name}!")
             if self.owned_count(old_owner) == 0:
+                self.pending_income[old_owner] = 0
                 self.log(f"{self.players[old_owner]} has been eliminated.")
             if self.owned_count(self.player) == len(self.territories):
                 self.winner = self.player
@@ -8520,7 +8534,7 @@ def draw_menu(surface, blitz=False):
         draw_button(surface, rect, f"{count} PLAYERS", True, accent=count == 2, small=True)
         buttons.append((rect, count))
     draw_button(surface, pygame.Rect(146, 580, 150, 30),
-                f"BLITZ ROUND: {'ON' if blitz else 'OFF'}", accent=blitz, small=True)
+                f"BLITZ CHAOS: {'ON' if blitz else 'OFF'}", accent=blitz, small=True)
     text(surface, "2x resources and troops; no troop limits", (310, 588), 16, MUTED)
     return buttons
 
@@ -8670,7 +8684,7 @@ def draw_troop_panel(surface, game, buttons):
     text(surface, heading,
          (PANEL_RECT.x + 20, PANEL_RECT.y + 19), 15, ACCENT)
     text(surface, game.players[acting_player], (PANEL_RECT.x + 20, PANEL_RECT.y + 41), 29, current_color)
-    phase_label = f"{game.phase.upper()} PHASE" + (" / BLITZ" if game.blitz else "")
+    phase_label = f"{game.phase.upper()} PHASE" + (" / BLITZ CHAOS" if game.blitz else "")
     text(surface, phase_label, (PANEL_RECT.x + 20, PANEL_RECT.y + 80), 16, MUTED)
 
     card_rect = pygame.Rect(PANEL_RECT.x + 16, PANEL_RECT.y + 116, 274, 65)
@@ -8852,7 +8866,7 @@ def draw_infrastructure_panel(surface, game, buttons):
              (PANEL_RECT.x + 20, PANEL_RECT.y + 77), 17, MUTED)
         text(surface, "SELECTED TERRITORY", (PANEL_RECT.x + 20, PANEL_RECT.y + 176), 14, MUTED)
         text(surface, game.selected or "None", (PANEL_RECT.x + 20, PANEL_RECT.y + 200), 20, TEXT)
-        text(surface, f"{game.phase.upper()} PHASE / BLITZ", (PANEL_RECT.x + 20, PANEL_RECT.y + 224), 15, MUTED)
+        text(surface, f"{game.phase.upper()} PHASE / BLITZ CHAOS", (PANEL_RECT.x + 20, PANEL_RECT.y + 224), 15, MUTED)
         draw_materials_and_continents(surface, game, PANEL_RECT.y + 246, PANEL_RECT.y + 474)
         territory = game.territories[game.selected] if game.selected else None
         text(surface, f"Workshops: {territory.workshops if territory else '-'}",

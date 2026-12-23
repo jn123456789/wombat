@@ -735,6 +735,10 @@ class BlitzTests(unittest.TestCase):
         for game in (standard, blitz):
             for territory in game.territories.values():
                 territory.owner = 0 if territory.continent == "South America" else 1
+            if game.blitz:
+                game.player = 1
+                game.begin_turn()
+                game.player = 0
             game.begin_turn()
         self.assertEqual(blitz.material_total(0), standard.material_total(0) * 2)
         self.assertEqual(blitz.unallocated_materials, standard.unallocated_materials * 2)
@@ -820,6 +824,59 @@ class BlitzTests(unittest.TestCase):
             for player in range(players):
                 self.assertEqual(game.start_pools[player] + game.owned_count(player),
                                  2 * game.STARTING_ARMIES[players])
+
+    def test_two_player_blitz_generates_inactive_player_income_at_turn_start(self):
+        game = main.RiskGame(2, blitz=True)
+        for territory in game.territories.values():
+            territory.owner = 0 if territory.continent == "South America" else 1
+        game.start_pools = [1, 1]
+        game.pool = 1
+        while game.phase == "setup":
+            game.select(game.owned(game.player)[0].name)
+        self.assertEqual(game.player, 0)
+        self.assertEqual(game.phase, "reinforce")
+        self.assertGreater(game.material_total(1) + game.pending_income[1], 0)
+        self.assertEqual(game.material_total(0), 0)
+        game.end_reinforcement()
+        self.assertEqual(game.phase, "attack")
+        game.next_player()
+        self.assertEqual(game.player, 1)
+        self.assertEqual(game.pending_income[1], 0)
+        self.assertGreater(game.material_total(0), 0)
+        self.assertIn(game.phase, ("allocate", "reinforce"))
+
+    def test_standard_and_multiplayer_blitz_keep_original_opening_order(self):
+        for players, blitz in ((2, False), (3, True)):
+            with self.subTest(players=players, blitz=blitz):
+                game = main.RiskGame(players, blitz=blitz)
+                while game.phase == "setup":
+                    choices = [territory for territory in game.owned(game.player)
+                               if territory.room_for(territory.starting_type(), 1)]
+                    game.select(choices[0].name)
+                self.assertEqual(game.player, 0)
+
+    def test_multiplayer_blitz_bonuses_accumulate_until_players_turn(self):
+        game = main.RiskGame(3, blitz=True)
+        for territory in game.territories.values():
+            territory.owner = 0
+        game.territories["Brazil"].owner = 1
+        game.territories["Japan"].owner = 2
+        game.player = 0
+        game.begin_turn()
+        self.assertEqual(game.pending_income, [0, 16, 16])
+        self.assertEqual(game.territories["Brazil"].materials, 6)
+        game.player = 1
+        game.begin_turn()
+        self.assertEqual(game.phase, "allocate")
+        self.assertEqual(game.unallocated_materials, 16)
+        self.assertEqual(game.pending_income[2], 32)
+        self.assertEqual(game.territories["Japan"].materials, 12)
+        game.select("Brazil")
+        game.allocate_materials(16)
+        game.player = 2
+        game.begin_turn()
+        self.assertEqual(game.unallocated_materials, 32)
+        self.assertEqual(game.pending_income[2], 0)
 
     def test_blitz_allows_only_workshops_and_trading_posts(self):
         game = main.RiskGame(2, blitz=True)
