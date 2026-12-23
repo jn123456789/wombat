@@ -30,6 +30,7 @@ SPECIAL_LAND_LINKS = frozenset({
     frozenset(("North Africa", "Brazil")),
     frozenset(("Congo", "Egypt")),
     frozenset(("Mongolia", "Afghanistan")),
+    frozenset(("Alaska", "Kamchatka")),
 })
 MAP_ART = None
 MAP_VIEW_CACHE_KEY = None
@@ -151,7 +152,7 @@ TERRITORY_LABELS = {
     "China": "CHN",
     "Middle East": "MID",
     "India": "IND",
-    "Siam": "SIA",
+    "Southeast Asia": "SEA",
     "Indonesia": "IDN",
     "New Guinea": "PNG",
     "Western Australia": "WAU",
@@ -7154,12 +7155,15 @@ class Territory:
     troops: dict = field(default_factory=lambda: {kind: 0 for kind in TROOP_ORDER})
     material_stock: dict = field(default_factory=lambda: {kind: 0 for kind in MATERIAL_TYPES})
     ferries_moved: int = 0
+    ferry_moves: list = field(default_factory=list)
     supply_depots: int = 0
     factories: int = 0
     hospitals: int = 0
     workshops: int = 0
     trading_posts: int = 0
     transportation_posts: int = 0
+    unlimited_troops: bool = False
+    blitz: bool = False
 
     @property
     def armies(self):
@@ -7188,6 +7192,8 @@ class Territory:
         return self.continent == "Pacific Ocean" or self.name == "Hawaii"
 
     def allows(self, kind):
+        if self.blitz and self.is_ocean:
+            return kind in TROOP_TYPES
         return kind in ("fighter plane", "bomber", "materials ferry") or (
             kind in ("battleship", "submarine", "aircraft carrier")
             if self.is_ocean else kind in ("tank", "infantry")
@@ -7197,6 +7203,8 @@ class Territory:
         return "battleship" if self.is_ocean else "tank"
 
     def room_for(self, kind, count):
+        if self.unlimited_troops:
+            return count
         limit = TROOP_LIMITS.get(kind)
         if limit is not None:
             limit += self.supply_depots
@@ -7208,6 +7216,8 @@ class Territory:
         return count if limit is None else min(count, max(0, limit - self.troops[kind]))
 
     def movable_carriers(self):
+        if self.unlimited_troops:
+            return self.troops["aircraft carrier"]
         extra_air = sum(max(0, self.troops[kind] - TROOP_LIMITS[kind] - self.supply_depots)
                         for kind in AIR_TYPES)
         required = (extra_air + AIR_CAPACITY_PER_CARRIER - 1) // AIR_CAPACITY_PER_CARRIER
@@ -7254,11 +7264,11 @@ def build_base_territories():
         ("Tonga Trench", "Pacific Ocean", -175, -23, "New Guinea Mariana Trench Hawaii Peru Wilkes Land"),
         ("South Sandwich Trench", "Pacific Ocean", -26, -57, "Argentina Antarctic Peninsula"),
         ("Afghanistan", "Asia", 66, 34, "Ukraine Ural China India Middle East Mongolia"),
-        ("China", "Asia", 105, 35, "Ural Siberia Mongolia Afghanistan India Siam"),
+        ("China", "Asia", 105, 35, "Ural Siberia Mongolia Afghanistan India Southeast Asia"),
         ("Middle East", "Asia", 42, 29, "Ukraine Southern Europe Egypt East Africa Afghanistan India"),
-        ("India", "Asia", 78, 22, "Afghanistan China Middle East Siam"),
-        ("Siam", "Asia", 101, 15, "China India Indonesia"),
-        ("Indonesia", "Australia", 120, -3, "Siam New Guinea Western Australia"),
+        ("India", "Asia", 78, 22, "Afghanistan China Middle East Southeast Asia"),
+        ("Southeast Asia", "Asia", 101, 15, "China India Indonesia"),
+        ("Indonesia", "Australia", 120, -3, "Southeast Asia New Guinea Western Australia"),
         ("New Guinea", "Australia", 145, -6, "Indonesia Western Australia Eastern Australia Mariana Trench Tonga Trench"),
         ("Western Australia", "Australia", 120, -25, "Indonesia New Guinea Eastern Australia"),
         ("Eastern Australia", "Australia", 145, -25, "New Guinea Western Australia Wilkes Land"),
@@ -7328,8 +7338,12 @@ def build_territories():
 class RiskGame:
     STARTING_ARMIES = {2: 40, 3: 35, 4: 30, 5: 25, 6: 20}
 
-    def __init__(self, player_count):
+    def __init__(self, player_count, blitz=False):
         self.territories = build_territories()
+        self.blitz = blitz
+        for territory in self.territories.values():
+            territory.unlimited_troops = blitz
+            territory.blitz = blitz
         self.player_count = player_count
         self.players = [f"Player {i + 1}" for i in range(player_count)]
         base, remainder = divmod(len(self.territories), player_count)
@@ -7348,7 +7362,7 @@ class RiskGame:
             territory.owner = owner
             territory.troops[territory.starting_type()] = 1
         self.start_pools = [
-            self.STARTING_ARMIES[player_count] - self.owned_count(i)
+            self.STARTING_ARMIES[player_count] * (2 if blitz else 1) - self.owned_count(i)
             for i in range(player_count)
         ]
         self.player = 0
@@ -7373,6 +7387,8 @@ class RiskGame:
         self.ferry_cargo_amount = 0
         self.ferry_cargo_next_phase = None
         self.pending_invasion = None
+        self.invasion_count_text = ""
+        self.invasion_count_editing = False
         self.manual_invasion_after_capture = False
         self.turn_handoff = False
 
@@ -7381,6 +7397,13 @@ class RiskGame:
 
     def owned(self, player):
         return [t for t in self.territories.values() if t.owner == player]
+
+    def continent_owner(self, continent):
+        members = [t for t in self.territories.values()
+                   if t.continent == continent and not t.is_ocean]
+        if members and all(t.owner == members[0].owner for t in members):
+            return members[0].owner
+        return None
 
     def material_total(self, player):
         return sum(t.materials for t in self.owned(player))
@@ -7457,14 +7480,14 @@ class RiskGame:
         bonus = sum(
             CONTINENT_BONUSES[continent]
             for continent in CONTINENT_BONUSES
-            if all(t.owner == self.player for t in self.territories.values()
-                   if t.continent == continent)
+            if self.continent_owner(continent) == self.player
         )
         owned = self.owned(self.player)
         owned_oceans = {territory.name for territory in owned if territory.is_ocean}
         local_income = 0
         for territory in owned:
             territory.ferries_moved = 0
+            territory.ferry_moves = [0] * territory.troops["materials ferry"]
             if territory.is_ocean:
                 continue
             ocean_boost = sum(
@@ -7472,11 +7495,11 @@ class RiskGame:
                 if neighbor in owned_oceans and self.territories[neighbor].is_ocean
             )
             produced = 1 + ocean_boost
-            bundle = {kind: produced for kind in MATERIAL_TYPES}
+            bundle = {kind: produced * (2 if self.blitz else 1) for kind in MATERIAL_TYPES}
             self.add_material_bundle(territory, bundle)
             local_income += sum(bundle.values())
-        factory_income = FACTORY_PRODUCTION * sum(territory.factories for territory in owned)
-        extra = max(0, 9 - len(owned)) + bonus + factory_income
+        factory_income = 0 if self.blitz else FACTORY_PRODUCTION * sum(territory.factories for territory in owned)
+        extra = (max(0, 9 - len(owned)) + bonus + factory_income) * (2 if self.blitz else 1)
         self.log(f"{self.players[self.player]}: {local_income} local materials and {extra} bonus materials.")
         if extra:
             self.start_allocation(self.player, extra, "reinforce")
@@ -7540,6 +7563,11 @@ class RiskGame:
         )
 
     def auto_allocate_capture_materials(self, player, amount, origin_name, next_phase):
+        if self.blitz:
+            if isinstance(amount, dict):
+                amount = {kind: max(0, int(amount.get(kind, 0))) * 2 for kind in MATERIAL_TYPES}
+            else:
+                amount = max(0, int(amount)) * 2
         if isinstance(amount, dict):
             total = sum(max(0, int(amount.get(kind, 0))) for kind in MATERIAL_TYPES)
         else:
@@ -7646,6 +7674,11 @@ class RiskGame:
             return
         self.pending_invasion["count"] = max(1, min(maximum, self.pending_invasion["count"] + amount))
 
+    def set_invasion_count(self, count):
+        if self.phase != "invade" or self.pending_invasion is None:
+            return
+        self.pending_invasion["count"] = max(1, min(self.pending_invasion["max"], count))
+
     def confirm_invasion(self):
         if self.phase != "invade" or self.pending_invasion is None:
             return
@@ -7656,6 +7689,8 @@ class RiskGame:
         if destination.troops["materials ferry"]:
             destination.ferries_moved = source.ferries_moved
             source.ferries_moved = 0
+            destination.ferry_moves = source.ferry_moves
+            source.ferry_moves = []
             self.pending_ferry_cargo = (source.name, destination.name)
         total = sum(moved[kind] for kind in TROOP_ORDER if kind not in SUPPORT_TYPES)
         self.log(f"{total} invading troops moved into {destination.name}.")
@@ -7672,19 +7707,43 @@ class RiskGame:
         if source.owner != self.player or destination.owner != self.player or source == destination:
             self.log("Choose two different friendly territories.")
             return
-        if source.troops["materials ferry"] <= source.ferries_moved:
-            self.log("No unmoved ferries in the selected territory.")
-            return
+        if self.blitz:
+            self.sync_ferry_moves(source)
+            self.sync_ferry_moves(destination)
+            movable = next((i for i, moves in enumerate(source.ferry_moves) if moves < 3), None)
+            if movable is None:
+                self.log("No ferries with relocations remaining in the selected territory.")
+                return
+            destination.ferry_moves.append(source.ferry_moves.pop(movable) + 1)
+        else:
+            if source.troops["materials ferry"] <= source.ferries_moved:
+                self.log("No unmoved ferries in the selected territory.")
+                return
         source.troops["materials ferry"] -= 1
         destination.troops["materials ferry"] += 1
-        destination.ferries_moved += 1
+        if not self.blitz:
+            destination.ferries_moved += 1
         self.pending_ferry_cargo = (source.name, destination.name)
         self.ferry_cargo_next_phase = "relocate"
         self.ferry_cargo_amount = 0
         self.phase = "ferry_cargo"
         self.log("Choose materials to send with the ferry, then confirm.")
 
+    def sync_ferry_moves(self, territory):
+        missing = territory.troops["materials ferry"] - len(territory.ferry_moves)
+        if missing > 0:
+            territory.ferry_moves.extend([0] * missing)
+
+    def has_movable_ferry(self, territory):
+        if self.blitz:
+            self.sync_ferry_moves(territory)
+            return any(moves < 3 for moves in territory.ferry_moves)
+        return territory.troops["materials ferry"] > territory.ferries_moved
+
     def transport_materials_via_post(self):
+        if self.blitz:
+            self.log("Infrastructure is unavailable in Blitz rounds.")
+            return
         if self.phase != "ferry_relocate" or self.selected is None or self.target is None:
             return
         source, destination = self.territories[self.selected], self.territories[self.target]
@@ -7716,6 +7775,8 @@ class RiskGame:
         can_use_any_material = self.troop_uses_any_material(kind, territory)
         if territory.owner != self.player:
             self.log("Select an owned territory before buying troops.")
+        elif self.blitz and kind == "aircraft carrier":
+            self.log("Aircraft carriers are unavailable in Blitz rounds.")
         elif not territory.allows(kind):
             self.log(f"{kind.title()} troops cannot be deployed in {territory.name}.")
         elif not territory.room_for(kind, 1):
@@ -7737,7 +7798,8 @@ class RiskGame:
         base = TROOP_TYPES[kind].cost
         if kind in ("tank", "infantry"):
             return base
-        return max(base - 3, base - territory.workshops)
+        discount = min(4, 2 * territory.workshops) if self.blitz else min(3, territory.workshops)
+        return base - discount
 
     def troop_uses_any_material(self, kind, territory):
         return kind == "infantry" or territory.trading_posts > 0
@@ -7776,6 +7838,9 @@ class RiskGame:
         return all(territory.material_stock[kind] >= split_cost for kind in MATERIAL_TYPES)
 
     def buy_infrastructure(self, label, attribute, cost):
+        if self.blitz and attribute not in ("workshops", "trading_posts"):
+            self.log("Only workshops and trading posts are available in Blitz rounds.")
+            return
         if self.phase != "reinforce":
             self.log(f"A {label} can only be built during reinforcement.")
             return
@@ -7797,6 +7862,8 @@ class RiskGame:
 
     def capture_carriers_to_move(self, source, destination, reserve):
         available = destination.room_for("aircraft carrier", source.troops["aircraft carrier"])
+        if self.blitz:
+            return available
         for carriers in range(available, -1, -1):
             remaining = replace(source, troops=source.troops.copy())
             captured = replace(destination, troops=destination.troops.copy())
@@ -8021,11 +8088,13 @@ class RiskGame:
             if territory.owner != self.player:
                 self.log("Choose a friendly territory.")
             elif self.selected is None:
-                if (territory.troops["materials ferry"] > territory.ferries_moved
-                        or territory.transportation_posts > 0):
+                if (self.has_movable_ferry(territory)
+                        or (not self.blitz and territory.transportation_posts > 0)):
                     self.selected = name
                 else:
-                    self.log("Choose a territory with an unmoved ferry or a transportation post.")
+                    self.log("Choose a territory with a ferry that can relocate."
+                             if self.blitz else
+                             "Choose a territory with an unmoved ferry or a transportation post.")
             elif name == self.selected:
                 self.selected = None
                 self.target = None
@@ -8105,44 +8174,77 @@ class RiskGame:
             ("bomber", "fighter plane"), ("bomber", "tank"), ("bomber", "battleship"),
             ("infantry", "tank"), ("tank", "infantry"),
         ]
+        matchups = []
+        remaining_attackers, remaining_defenders = attackers.copy(), defenders.copy()
+        for attacking, defending in pairs:
+            matches = min(remaining_attackers[attacking], remaining_defenders[defending])
+            if not matches:
+                continue
+            extras, remainder = 0, 0
+            if not self.blitz and "infantry" in (attacking, defending):
+                infantry = (remaining_attackers["infantry"] if attacking == "infantry"
+                            else remaining_defenders["infantry"])
+                extras, remainder = divmod(min(infantry - matches, 2 * matches), matches)
+            for index in range(matches):
+                group = 1 + extras + (index < remainder)
+                attack_count = group if attacking == "infantry" else 1
+                defense_count = group if defending == "infantry" else 1
+                matchups.append([attacking, defending, attack_count, defense_count])
+                remaining_attackers[attacking] -= attack_count
+                remaining_defenders[defending] -= defense_count
+        if self.blitz:
+            for remaining, kind_index, count_index in (
+                (remaining_attackers, 0, 2), (remaining_defenders, 1, 3)
+            ):
+                for kind in TROOP_ORDER:
+                    indices = [i for i, matchup in enumerate(matchups) if matchup[kind_index] == kind]
+                    if not indices:
+                        continue
+                    extras = min(remaining[kind], 2 * len(indices))
+                    per_match, remainder = divmod(extras, len(indices))
+                    for index, matchup_index in enumerate(indices):
+                        additional = per_match + (index < remainder)
+                        matchups[matchup_index][count_index] += additional
+                        remaining[kind] -= additional
         self.last_roll = []
         losses = [0, 0]
         bombing_wins = 0
         hospital_evacuations = 0
-        for attacking, defending in pairs:
-            while attackers[attacking] and defenders[defending]:
-                attackers[attacking] -= 1
-                defenders[defending] -= 1
-                attack_dice = TROOP_TYPES[attacking].attack_dice
-                defense_dice = TROOP_TYPES[defending].defense_dice
-                if defending == "battleship":
-                    attack_dice += committed["submarine"]
-                if attacking == "battleship":
-                    defense_dice += defender.troops["submarine"]
-                attack_roll = [random.randint(1, 6) for _ in range(attack_dice)]
-                defense_roll = [random.randint(1, 6) for _ in range(defense_dice)]
-                attacker_wins = sum(attack_roll) > sum(defense_roll)
-                if attacker_wins:
-                    defender.troops[defending] -= 1
-                    if defending == "infantry" and defender.hospitals:
-                        hospital_evacuations += 1
-                    else:
-                        losses[1] += 1
-                    if attacking == "bomber" and defending == "tank":
-                        bombing_wins += 1
+        for attacking, defending, attack_count, defense_count in matchups:
+            attackers[attacking] -= attack_count
+            defenders[defending] -= defense_count
+            attack_dice = TROOP_TYPES[attacking].attack_dice * attack_count
+            defense_dice = TROOP_TYPES[defending].defense_dice * defense_count
+            if defending == "battleship":
+                attack_dice += committed["submarine"] * (3 if self.blitz else 1)
+            if attacking == "battleship":
+                defense_dice += defender.troops["submarine"] * (3 if self.blitz else 1)
+            attack_roll = [random.randint(1, 6) for _ in range(attack_dice)]
+            defense_roll = [random.randint(1, 6) for _ in range(defense_dice)]
+            attacker_wins = sum(attack_roll) > sum(defense_roll)
+            if attacker_wins:
+                defender.troops[defending] -= defense_count
+                if defending == "infantry" and defender.hospitals:
+                    hospital_evacuations += defense_count
                 else:
-                    if attacking == "battleship" and self.naval_battle is not None:
-                        ships = self.naval_battle["ships"]
-                        origin = next(name for name, count in ships.items() if count)
-                        ships[origin] -= 1
-                    else:
-                        source.troops[attacking] -= 1
-                    committed[attacking] -= 1
-                    losses[0] += 1
-                self.last_roll.append((attacking, attack_roll, defending, defense_roll, attacker_wins))
-                if (self.naval_battle is not None
-                        and not any(committed[kind] for kind in ("tank", "infantry", "fighter plane", "bomber"))):
-                    break
+                    losses[1] += defense_count
+                if attacking == "bomber" and defending == "tank":
+                    bombing_wins += attack_count
+            else:
+                if attacking == "battleship" and self.naval_battle is not None:
+                    ships = self.naval_battle["ships"]
+                    remaining = attack_count
+                    for origin in ships:
+                        lost = min(ships[origin], remaining)
+                        ships[origin] -= lost
+                        remaining -= lost
+                        if not remaining:
+                            break
+                else:
+                    source.troops[attacking] -= attack_count
+                committed[attacking] -= attack_count
+                losses[0] += attack_count
+            self.last_roll.append((attacking, attack_roll, defending, defense_roll, attacker_wins))
             if (self.naval_battle is not None
                     and not any(committed[kind] for kind in ("tank", "infantry", "fighter plane", "bomber"))):
                 break
@@ -8190,14 +8292,14 @@ class RiskGame:
                 and self.territories[name].room_for(kind, count)
             ]
 
-        candidates = territory.neighbors if kind == "infantry" else self.territories
+        candidates = territory.neighbors if kind in ("infantry", "bomber") else self.territories
         destinations = eligible(candidates)
-        if (kind == "infantry" and territory.hospitals and not destinations
+        if (kind in ("infantry", "bomber") and territory.hospitals and not destinations
                 and self.pending_battle is not None
                 and territory.name == self.pending_battle["defender"]):
             destinations = eligible(self.territories)
             if destinations:
-                self.log(f"The hospital in {territory.name} enables a distant infantry retreat.")
+                self.log(f"The hospital in {territory.name} enables a distant {kind} retreat.")
         if kind in SUPPORT_TYPES:
             destinations = [
                 name for name in destinations
@@ -8307,6 +8409,7 @@ class RiskGame:
             if destroyed:
                 defender.troops["materials ferry"] = 0
                 defender.ferries_moved = 0
+                defender.ferry_moves = []
                 self.log(f"{destroyed} defending materials ferries were destroyed.")
             defender.owner = self.player
             max_invaders = self.max_invasion_count(source, defender, reserve)
@@ -8390,7 +8493,7 @@ def draw_button(surface, rect, label, active=True, accent=False, small=False):
     surface.blit(label_surface, label_surface.get_rect(center=rect.center))
 
 
-def draw_menu(surface):
+def draw_menu(surface, blitz=False):
     surface.fill(BACKGROUND)
     for radius, color in ((260, (19, 42, 57)), (190, (22, 49, 64)), (115, (26, 56, 70))):
         pygame.draw.circle(surface, color, (1160, 140), radius, 1)
@@ -8422,6 +8525,9 @@ def draw_menu(surface):
         rect = pygame.Rect(146 + i * 116, 500, 94, 72)
         draw_button(surface, rect, f"{count} PLAYERS", True, accent=count == 2, small=True)
         buttons.append((rect, count))
+    draw_button(surface, pygame.Rect(146, 580, 150, 30),
+                f"BLITZ ROUND: {'ON' if blitz else 'OFF'}", accent=blitz, small=True)
+    text(surface, "2x resources and troops; no troop limits", (310, 588), 16, MUTED)
     return buttons
 
 
@@ -8545,13 +8651,10 @@ def draw_materials_and_continents(surface, game, top_y=PANEL_RECT.y + 198, botto
     text(surface, "CONTINENTS", (PANEL_RECT.x + 20, y), 14, MUTED)
     y += 22
     for continent, bonus in CONTINENT_BONUSES.items():
-        owner = None
-        members = [t for t in game.territories.values() if t.continent == continent]
-        if members and all(t.owner == members[0].owner for t in members):
-            owner = members[0].owner
+        owner = game.continent_owner(continent)
         pygame.draw.circle(surface, CONTINENT_COLORS[continent], (PANEL_RECT.x + 27, y + continent_row_h // 2), circle_radius)
         text(surface, continent, (PANEL_RECT.x + 42, y), 14, TEXT if owner == game.player else MUTED)
-        text(surface, f"+{bonus}", (PANEL_RECT.x + 254, y), 14,
+        text(surface, f"+{bonus * (2 if game.blitz else 1)}", (PANEL_RECT.x + 254, y), 14,
              PLAYER_COLORS[owner] if owner is not None else MUTED)
         y += continent_row_h
 
@@ -8573,7 +8676,8 @@ def draw_troop_panel(surface, game, buttons):
     text(surface, heading,
          (PANEL_RECT.x + 20, PANEL_RECT.y + 19), 15, ACCENT)
     text(surface, game.players[acting_player], (PANEL_RECT.x + 20, PANEL_RECT.y + 41), 29, current_color)
-    text(surface, f"{game.phase.upper()} PHASE", (PANEL_RECT.x + 20, PANEL_RECT.y + 80), 16, MUTED)
+    phase_label = f"{game.phase.upper()} PHASE" + (" / BLITZ" if game.blitz else "")
+    text(surface, phase_label, (PANEL_RECT.x + 20, PANEL_RECT.y + 80), 16, MUTED)
 
     card_rect = pygame.Rect(PANEL_RECT.x + 16, PANEL_RECT.y + 116, 274, 65)
     pygame.draw.rect(surface, (16, 26, 41), card_rect.move(0, 2), border_radius=12)
@@ -8635,17 +8739,25 @@ def draw_troop_panel(surface, game, buttons):
         invasion = game.pending_invasion
         text(surface, f"From: {invasion['source']}", (PANEL_RECT.x + 20, control_y), 14, MUTED)
         text(surface, f"To: {invasion['destination']}", (PANEL_RECT.x + 20, control_y + 20), 14, MUTED)
-        text(surface, f"Invading troops: {invasion['count']} / {invasion['max']}",
-             (PANEL_RECT.x + 20, control_y + 40), 15, TEXT)
-        for label, rect in buttons["ferry_amount"]:
-            draw_button(surface, rect, label, accent=True, small=True)
+        text(surface, "Type invaders:", (PANEL_RECT.x + 20, control_y + 48), 14, MUTED)
+        count_rect = buttons["invasion_count"]
+        pygame.draw.rect(surface, PANEL_LIGHT, count_rect, border_radius=6)
+        pygame.draw.rect(surface, ACCENT, count_rect, 1, border_radius=6)
+        entered_count = (game.invasion_count_text if game.invasion_count_editing
+                         else str(invasion["count"]))
+        count_surface = pygame.font.Font(None, 16).render(
+            entered_count or "type", True, MUTED if not entered_count else TEXT
+        )
+        surface.blit(count_surface, count_surface.get_rect(center=count_rect.center))
+        text(surface, f"max {invasion['max']}", (count_rect.right + 8, count_rect.y + 8), 13, MUTED)
         draw_button(surface, buttons["invade_confirm"], "CONFIRM", accent=True, small=True)
     elif game.phase == "ferry_relocate":
         text(surface, "Select a source and destination.", (PANEL_RECT.x + 20, control_y), 14, MUTED)
         text(surface, f"Destination: {game.target or 'None'}", (PANEL_RECT.x + 20, control_y + 20), 14, TEXT)
         draw_button(surface, buttons["fortify"], "MOVE FERRY", game.target is not None, accent=True, small=True)
-        draw_button(surface, buttons["transport_post"], "TRANSPORT MATERIALS",
-                    game.target is not None, accent=True, small=True)
+        if not game.blitz:
+            draw_button(surface, buttons["transport_post"], "TRANSPORT MATERIALS",
+                        game.target is not None, accent=True, small=True)
         draw_button(surface, buttons["end_fortify"], "FINISH FERRIES", small=True)
     elif game.phase == "ferry_cargo":
         source = game.territories[game.pending_ferry_cargo[0]]
@@ -8666,9 +8778,10 @@ def draw_troop_panel(surface, game, buttons):
             else spec.cost
         )
         if game.troop_type == "submarine":
-            detail = f"{active_cost} {material_kind}, +1 die vs battleships"
+            detail = f"{active_cost} {material_kind}, +{3 if game.blitz else 1} dice vs battleships"
         elif game.troop_type == "aircraft carrier":
-            detail = f"{active_cost} {material_kind}, +3 shared air spaces"
+            detail = (f"{active_cost} {material_kind}, unlimited air capacity"
+                      if game.blitz else f"{active_cost} {material_kind}, +3 shared air spaces")
         elif game.troop_type == "materials ferry":
             detail = f"{active_cost} {material_kind}, moves materials"
         else:
@@ -8676,15 +8789,17 @@ def draw_troop_panel(surface, game, buttons):
         text(surface, f"{game.troop_type.title()}: {detail}",
              (PANEL_RECT.x + 20, control_y), 14, MUTED)
         for kind, rect in buttons["troop_type"]:
+            if game.blitz and kind == "aircraft carrier":
+                continue
             draw_button(surface, rect, TROOP_BUTTON_LABELS[kind], accent=game.troop_type == kind, small=True)
         draw_button(surface, buttons["buy"], "BUY", game.selected is not None, accent=True, small=True)
         draw_button(surface, buttons["transfer"], "TRANSFER", game.selected is not None, small=True)
         draw_button(surface, buttons["end_reinforce"], "END REINFORCEMENT", small=True)
-        limit = TROOP_LIMITS.get(game.troop_type)
+        limit = None if game.blitz else TROOP_LIMITS.get(game.troop_type)
         if limit is not None and game.selected:
             limit += game.territories[game.selected].supply_depots
         limit_text = str(limit) if limit is not None else "unlimited"
-        if game.troop_type in AIR_TYPES:
+        if game.troop_type in AIR_TYPES and not game.blitz:
             limit_text += " + carrier spaces"
         text(surface, f"Limit: {limit_text}", (PANEL_RECT.x + 20, PANEL_RECT.y + 699), 13, MUTED)
     elif game.phase == "attack":
@@ -8707,17 +8822,22 @@ def draw_troop_panel(surface, game, buttons):
         text(surface, f"{retreat['count']} {label} must retreat from", (PANEL_RECT.x + 20, control_y), 15, MUTED)
         text(surface, retreat["source"], (PANEL_RECT.x + 20, control_y + 20), 16, TEXT)
         if retreat["kind"] == "infantry":
-            instruction = "Click a highlighted friendly land territory."
+            instruction = ("Click a highlighted friendly territory." if game.blitz else
+                           "Click a highlighted friendly land territory.")
         elif retreat["kind"] in SUPPORT_TYPES:
             instruction = "Choose an ocean with room for each unit."
         elif retreat["kind"] == "battleship":
             instruction = "Choose friendly oceans with room."
+        elif retreat["kind"] == "bomber":
+            instruction = "Choose a highlighted friendly territory."
         else:
             instruction = "Choose friendly territories with room."
         text(surface, instruction, (PANEL_RECT.x + 20, control_y + 42), 14, ACCENT)
     elif game.phase == "fortify":
         text(surface, "TROOP TYPE TO MOVE", (PANEL_RECT.x + 20, control_y), 13, MUTED)
         for kind, rect in buttons["troop_type"]:
+            if game.blitz and kind == "aircraft carrier":
+                continue
             draw_button(surface, rect, TROOP_BUTTON_LABELS[kind], accent=game.troop_type == kind, small=True)
         for count, rect in buttons["fortify_count"]:
             draw_button(surface, rect, str(count), game.fortify_count == count,
@@ -8731,6 +8851,35 @@ def draw_infrastructure_panel(surface, game, buttons):
     pygame.draw.rect(surface, PANEL, PANEL_RECT, border_radius=18)
     pygame.draw.rect(surface, (53, 74, 96), PANEL_RECT, 1, border_radius=18)
     text(surface, "INFRASTRUCTURE", (PANEL_RECT.x + 20, PANEL_RECT.y + 19), 22, ACCENT)
+    if game.blitz:
+        text(surface, "Workshop: 36, -2 non-tank/inf (max -4)",
+             (PANEL_RECT.x + 20, PANEL_RECT.y + 55), 16, MUTED)
+        text(surface, "Trading post: 30, use any materials",
+             (PANEL_RECT.x + 20, PANEL_RECT.y + 77), 17, MUTED)
+        text(surface, "SELECTED TERRITORY", (PANEL_RECT.x + 20, PANEL_RECT.y + 176), 14, MUTED)
+        text(surface, game.selected or "None", (PANEL_RECT.x + 20, PANEL_RECT.y + 200), 20, TEXT)
+        text(surface, f"{game.phase.upper()} PHASE / BLITZ", (PANEL_RECT.x + 20, PANEL_RECT.y + 224), 15, MUTED)
+        draw_materials_and_continents(surface, game, PANEL_RECT.y + 246, PANEL_RECT.y + 474)
+        territory = game.territories[game.selected] if game.selected else None
+        text(surface, f"Workshops: {territory.workshops if territory else '-'}",
+             (PANEL_RECT.x + 20, PANEL_RECT.y + 540), 17, TEXT)
+        text(surface, f"Trading posts: {territory.trading_posts if territory else '-'}",
+             (PANEL_RECT.x + 20, PANEL_RECT.y + 558), 17, TEXT)
+        text(surface, f"Local materials: {territory.materials if territory else '-'}",
+             (PANEL_RECT.x + 20, PANEL_RECT.y + 594), 17, TEXT)
+        if territory:
+            text(surface, game.material_summary(territory),
+                 (PANEL_RECT.x + 20, PANEL_RECT.y + 612), 14, MUTED)
+        eligible = game.phase == "reinforce" and territory is not None and territory.owner == game.player
+        draw_button(surface, buttons["buy_workshop"], "BUILD WORKSHOP",
+                    eligible and game.can_afford_infrastructure(territory, WORKSHOP_COST),
+                    accent=True, small=True)
+        draw_button(surface, buttons["buy_trading_post"], "BUILD TRADING POST",
+                    eligible and game.can_afford_infrastructure(territory, TRADING_POST_COST),
+                    accent=True, small=True)
+        text(surface, "Switch to Troops for other controls.",
+             (PANEL_RECT.x + 20, PANEL_RECT.y + 752), 15, MUTED)
+        return
     text(surface, "Supply depot: 24 (8 each), +1 troop limits",
          (PANEL_RECT.x + 20, PANEL_RECT.y + 55), 17, MUTED)
     text(surface, "Factory: 30 (10 each), +3 materials allocatable",
@@ -8888,16 +9037,22 @@ def draw_board(surface, game, buttons, mouse_pos, zoom=1.0, offset=(0, 0), panel
         lines = [
             f"{territory.name} ({terrain})",
             game.material_summary(territory),
-            f"Supply depots: {territory.supply_depots}",
-            f"Factories: {territory.factories}",
-            f"Hospitals: {territory.hospitals}",
-            f"Workshops: {territory.workshops}",
-            f"Trading posts: {territory.trading_posts}",
-            f"Transportation posts: {territory.transportation_posts}",
             "  ".join(f"{kind.title()}: {territory.troops[kind]}" for kind in TROOP_ORDER[:3]),
             "  ".join(f"{kind.title()}: {territory.troops[kind]}" for kind in TROOP_ORDER[3:6]),
             f"Aircraft carriers: {territory.troops['aircraft carrier']}  Ferries: {territory.troops['materials ferry']}",
         ]
+        if not game.blitz:
+            lines[2:2] = [
+                f"Supply depots: {territory.supply_depots}",
+                f"Factories: {territory.factories}",
+                f"Hospitals: {territory.hospitals}",
+                f"Workshops: {territory.workshops}",
+                f"Trading posts: {territory.trading_posts}",
+                f"Transportation posts: {territory.transportation_posts}",
+            ]
+        else:
+            lines[2:2] = [f"Workshops: {territory.workshops}",
+                          f"Trading posts: {territory.trading_posts}"]
         if hovered in naval_options:
             lines.append(f"Selected: {game.naval_selection.get(hovered, 0)} / {naval_options[hovered]} ships")
         font = pygame.font.Font(None, 18)
@@ -8942,6 +9097,7 @@ def make_buttons():
                             for i, label in enumerate(("+1", "+10", "ALL"))],
         "material_cancel": pygame.Rect(x, PANEL_RECT.y + 696, 130, 32),
         "invade_confirm": pygame.Rect(x, PANEL_RECT.y + 696, 130, 32),
+        "invasion_count": pygame.Rect(x + 95, PANEL_RECT.y + 645, 76, 30),
         "troop_type": [(kind, pygame.Rect(x + i * 34, PANEL_RECT.y + 631, 32, 30))
                        for i, kind in enumerate(TROOP_ORDER)],
         "ferry_amount": [(label, pygame.Rect(x + i * 54, PANEL_RECT.y + 655, 50, 30))
@@ -8973,11 +9129,15 @@ def main():
     map_offset = (0, 0)
     pan_position = None
     panel_view = "troops"
+    blitz = False
 
     while running:
+        if game is not None and game.phase != "invade":
+            game.invasion_count_text = ""
+            game.invasion_count_editing = False
         mouse_pos = pygame.mouse.get_pos()
         if game is None:
-            menu_buttons = draw_menu(screen)
+            menu_buttons = draw_menu(screen, blitz)
         else:
             draw_board(screen, game, buttons, mouse_pos, zoom, map_offset, panel_view)
             if game.turn_handoff:
@@ -8998,7 +9158,26 @@ def main():
                     game.turn_handoff = False
                     popup_dismissed = True
             elif event.type == pygame.KEYDOWN:
-                if event.key == pygame.K_r and game is not None and game.phase == "game_over":
+                if game is not None and game.phase == "invade" and game.pending_invasion is not None:
+                    if event.key == pygame.K_BACKSPACE:
+                        if not game.invasion_count_editing:
+                            game.invasion_count_editing = True
+                            game.invasion_count_text = str(game.pending_invasion["count"])
+                        game.invasion_count_text = game.invasion_count_text[:-1]
+                        if game.invasion_count_text:
+                            game.set_invasion_count(int(game.invasion_count_text))
+                    elif event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+                        game.invasion_count_editing = False
+                        game.invasion_count_text = ""
+                    elif event.unicode.isdecimal():
+                        if not game.invasion_count_editing:
+                            game.invasion_count_text = ""
+                            game.invasion_count_editing = True
+                        max_digits = len(str(game.pending_invasion["max"]))
+                        if len(game.invasion_count_text) < max_digits:
+                            game.invasion_count_text += event.unicode
+                            game.set_invasion_count(int(game.invasion_count_text))
+                elif event.key == pygame.K_r and game is not None and game.phase == "game_over":
                     game = None
                     panel_view = "troops"
                 elif event.key in (pygame.K_0, pygame.K_KP0):
@@ -9015,7 +9194,8 @@ def main():
                     )
                 elif game is not None and event.key in (pygame.K_1, pygame.K_2, pygame.K_3, pygame.K_4, pygame.K_5, pygame.K_6, pygame.K_7, pygame.K_8):
                     count = event.key - pygame.K_0
-                    if panel_view == "troops" and game.phase == "reinforce":
+                    if (panel_view == "troops" and game.phase == "reinforce"
+                            and (not game.blitz or TROOP_ORDER[count - 1] != "aircraft carrier")):
                         game.troop_type = TROOP_ORDER[count - 1]
                     elif panel_view == "troops" and game.phase == "fortify" and count <= 3:
                         game.fortify_count = count
@@ -9039,11 +9219,14 @@ def main():
                 pan_position = None
             elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                 if game is None:
-                    for rect, count in menu_buttons:
-                        if rect.collidepoint(event.pos):
-                            game = RiskGame(count)
-                            game.manual_invasion_after_capture = True
-                            break
+                    if pygame.Rect(146, 580, 150, 30).collidepoint(event.pos):
+                        blitz = not blitz
+                    else:
+                        for rect, count in menu_buttons:
+                            if rect.collidepoint(event.pos):
+                                game = RiskGame(count, blitz=True) if blitz else RiskGame(count)
+                                game.manual_invasion_after_capture = True
+                                break
                 else:
                     tab = next((view for view, _, rect in buttons["panel_tabs"]
                                 if rect.collidepoint(event.pos)), None)
@@ -9057,17 +9240,17 @@ def main():
                     if clicked:
                         game.select(clicked)
                     if panel_view != "troops":
-                        if buttons["buy_depot"].collidepoint(event.pos):
+                        if not game.blitz and buttons["buy_depot"].collidepoint(event.pos):
                             game.buy_supply_depot()
-                        elif buttons["buy_factory"].collidepoint(event.pos):
+                        elif not game.blitz and buttons["buy_factory"].collidepoint(event.pos):
                             game.buy_factory()
-                        elif buttons["buy_hospital"].collidepoint(event.pos):
+                        elif not game.blitz and buttons["buy_hospital"].collidepoint(event.pos):
                             game.buy_hospital()
                         elif buttons["buy_workshop"].collidepoint(event.pos):
                             game.buy_workshop()
                         elif buttons["buy_trading_post"].collidepoint(event.pos):
                             game.buy_trading_post()
-                        elif buttons["buy_transportation_post"].collidepoint(event.pos):
+                        elif not game.blitz and buttons["buy_transportation_post"].collidepoint(event.pos):
                             game.buy_transportation_post()
                         continue
                     if game.phase in ("allocate", "transfer"):
@@ -9086,10 +9269,14 @@ def main():
                             game.phase = "reinforce"
                             game.target = None
                     elif game.phase == "invade":
-                        for label, rect in buttons["ferry_amount"]:
-                            if rect.collidepoint(event.pos):
-                                game.adjust_invasion_count("all" if label == "ALL" else int(label))
-                        if buttons["invade_confirm"].collidepoint(event.pos):
+                        if buttons["invasion_count"].collidepoint(event.pos):
+                            game.invasion_count_text = ""
+                            game.invasion_count_editing = True
+                        elif buttons["invade_confirm"].collidepoint(event.pos):
+                            if game.invasion_count_text:
+                                game.set_invasion_count(int(game.invasion_count_text))
+                            game.invasion_count_editing = False
+                            game.invasion_count_text = ""
                             game.confirm_invasion()
                     elif game.phase == "ferry_cargo":
                         for label, rect in buttons["ferry_amount"]:
@@ -9100,7 +9287,7 @@ def main():
                     elif game.phase == "ferry_relocate":
                         if buttons["fortify"].collidepoint(event.pos):
                             game.relocate_ferry()
-                        elif buttons["transport_post"].collidepoint(event.pos):
+                        elif not game.blitz and buttons["transport_post"].collidepoint(event.pos):
                             game.transport_materials_via_post()
                         elif buttons["end_fortify"].collidepoint(event.pos):
                             game.phase = "fortify"
@@ -9109,7 +9296,7 @@ def main():
                             game.log("Move armies between adjacent territories, or end your turn.")
                     elif game.phase == "reinforce":
                         for kind, rect in buttons["troop_type"]:
-                            if rect.collidepoint(event.pos):
+                            if rect.collidepoint(event.pos) and not (game.blitz and kind == "aircraft carrier"):
                                 game.troop_type = kind
                         if buttons["buy"].collidepoint(event.pos):
                             game.buy_troop()
@@ -9131,10 +9318,12 @@ def main():
                             game.phase = "ferry_relocate"
                             game.selected = None
                             game.target = None
-                            game.log("Move each ferry once, or finish ferry relocation.")
+                            game.log("Move each ferry up to three times, or finish ferry relocation."
+                                     if game.blitz else
+                                     "Move each ferry once, or finish ferry relocation.")
                     elif game.phase == "fortify":
                         for kind, rect in buttons["troop_type"]:
-                            if rect.collidepoint(event.pos):
+                            if rect.collidepoint(event.pos) and not (game.blitz and kind == "aircraft carrier"):
                                 game.troop_type = kind
                         for count, rect in buttons["fortify_count"]:
                             if rect.collidepoint(event.pos):
