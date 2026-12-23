@@ -6,11 +6,11 @@ Use the tabs at the right edge to switch between the troop controls and an
 infrastructure view showing player material totals and continent bonuses.
 Return to **Troops** to use the game controls.
 On the home page, toggle **Blitz Round** before choosing the player count
-to play with double generated and recovered materials and no per-territory
+to play with double generated materials and no per-territory
 troop limits. Blitz also doubles starting armies, limits infrastructure to
 trading posts and workshops, removes aircraft carriers from the troop menu, and
 lets same-type troops team up in groups of up to three. Moving or allocating
-existing materials does not double them. All troops can enter ocean territories
+existing or recovered materials does not double them. All troops can enter ocean territories
 in Blitz, but ocean-only troops still cannot enter land.
 Between turns, click the next player's popup to continue. The popup also
 appears when starting-army placement passes to another player.

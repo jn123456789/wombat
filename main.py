@@ -7563,11 +7563,6 @@ class RiskGame:
         )
 
     def auto_allocate_capture_materials(self, player, amount, origin_name, next_phase):
-        if self.blitz:
-            if isinstance(amount, dict):
-                amount = {kind: max(0, int(amount.get(kind, 0))) * 2 for kind in MATERIAL_TYPES}
-            else:
-                amount = max(0, int(amount)) * 2
         if isinstance(amount, dict):
             total = sum(max(0, int(amount.get(kind, 0))) for kind in MATERIAL_TYPES)
         else:
