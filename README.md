@@ -5,7 +5,7 @@ Run the game with `uv run main.py` after installing the dependencies from
 Use the tabs at the right edge to switch between the troop controls and an
 infrastructure view showing player material totals and continent bonuses.
 Return to **Troops** to use the game controls.
-On the home page, toggle **Blitz Round** before choosing the player count
+On the home page, toggle **Blitz Chaos** before choosing the player count
 to play with double generated materials and no per-territory
 troop limits. Blitz also doubles starting armies, limits infrastructure to
 trading posts and workshops, removes aircraft carriers from the troop menu, and
@@ -17,7 +17,7 @@ appears when starting-army placement passes to another player.
 
 ## Infrastructure
 
-Blitz rounds allow only workshops and trading posts.
+Blitz Chaos games allow only workshops and trading posts.
 
 During reinforcement, select an owned territory, open **Infrastructure** and
 build a supply depot for 24 materials stored in that territory (8 wood, 8
@@ -63,8 +63,12 @@ in captured territories.
 
 ## Materials and troops
 
-At the start of each turn, each owned land territory produces 1 wood, 1 stone,
-and 1 grain. Owned ocean territories (Hawaii and the trenches) do not produce
+In standard games, at the start of each turn, each owned land territory
+produces 1 wood, 1 stone, and 1 grain. In Blitz Chaos, every other surviving
+player receives double production at the start of the active player's turn;
+their bonus materials wait for allocation until their own turn. Player 1 starts
+the first turn without income from a preceding turn. Owned ocean territories
+(Hawaii and the trenches) do not produce
 directly; instead, each one adds +1 wood, +1 stone, and +1 grain to every
 adjacent owned land territory.
 The player distributes factory production, any extra
@@ -97,7 +101,7 @@ closest remaining territory; if they have none, those materials are lost.
 | Materials ferry | 3 | 0 | 0 | Either | Unlimited |
 
 In standard games, limits apply during setup, purchases, fortification, capture
-and retreats. Blitz rounds have no troop limits.
+and retreats. Blitz Chaos games have no troop limits.
 Fortification moves only as many troops as fit. Retreating bombers and
 battleships can be distributed among eligible territories with room; troops
 that cannot find room are lost.
