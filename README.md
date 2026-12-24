@@ -18,6 +18,9 @@ appears when starting-army placement passes to another player.
 ## Infrastructure
 
 Blitz Chaos games allow only workshops and trading posts.
+Limits apply per territory: one hospital, one trading post, one transportation
+post, and three workshops (two in Blitz Chaos). Factories and supply depots
+have no fixed limit.
 
 During reinforcement, select an owned territory, open **Infrastructure** and
 build a supply depot for 24 materials stored in that territory (8 wood, 8
@@ -38,7 +41,7 @@ evacuate from a hospital territory and have no adjacent friendly land
 territory, their owner can send them to any other friendly land territory
 instead. If none exists, they are lost. Hospitals do not protect attacking
 infantry or prevent bomber bonus casualties. Hospitals stay in a captured
-territory; additional hospitals have no extra effect.
+territory.
 Retreating defending bombers also use a hospital to reach a distant friendly
 territory with room when no adjacent destination is available.
 
