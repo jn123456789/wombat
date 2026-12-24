@@ -913,6 +913,8 @@ class BlitzTests(unittest.TestCase):
         self.assertEqual(game.troop_cost(land, "fighter plane"), 13)
         game.buy_workshop()
         game.buy_workshop()
+        self.assertEqual(land.workshops, 2)
+        self.assertIn("maximum", game.logs[-1])
         self.assertEqual(game.troop_cost(land, "fighter plane"), 11)
         self.assertEqual(game.troop_cost(land, "tank"), 3)
         self.assertEqual(game.troop_cost(land, "infantry"), 1)
@@ -1709,11 +1711,12 @@ class HospitalTests(unittest.TestCase):
         self.land.materials = 48
         game.buy_hospital()
         game.buy_hospital()
-        self.assertEqual((self.land.hospitals, self.land.materials), (2, 0))
+        self.assertEqual((self.land.hospitals, self.land.materials), (1, 24))
+        self.assertIn("maximum", game.logs[-1])
         self.assertEqual(game.territories["Mariana Trench"].materials, 100)
         game.phase = "attack"
         game.buy_hospital()
-        self.assertEqual(self.land.hospitals, 2)
+        self.assertEqual(self.land.hospitals, 1)
         self.assertIn("only be built during reinforcement", game.logs[-1])
 
     def test_hospital_remains_on_capture(self):
@@ -1726,6 +1729,63 @@ class HospitalTests(unittest.TestCase):
         with patch.object(main.random, "randint", side_effect=[6] * 3 + [1] * 3):
             game.roll_attack()
         self.assertEqual((target.owner, target.hospitals), (0, 1))
+
+
+class InfrastructureLimitTests(unittest.TestCase):
+    def test_workshops_stop_at_useful_limit_without_spending(self):
+        for blitz, limit in ((False, 3), (True, 2)):
+            with self.subTest(blitz=blitz):
+                game = main.RiskGame(2, blitz=blitz)
+                territory = next(t for t in game.owned(0) if not t.is_ocean)
+                territory.materials = 300
+                game.phase, game.selected = "reinforce", territory.name
+                for _ in range(limit):
+                    game.buy_workshop()
+                remaining = territory.materials
+                game.buy_workshop()
+                self.assertEqual((territory.workshops, territory.materials), (limit, remaining))
+                self.assertIn("maximum", game.logs[-1])
+
+    def test_limits_are_per_territory_and_stacking_buildings_remain_unlimited(self):
+        game = main.RiskGame(2)
+        first, second = list(game.territories.values())[:2]
+        first.owner = second.owner = 0
+        first.materials = second.materials = 300
+        game.phase, game.selected = "reinforce", first.name
+        for _ in range(3):
+            game.buy_factory()
+            game.buy_supply_depot()
+        game.buy_hospital()
+        game.selected = second.name
+        game.buy_hospital()
+        self.assertEqual((first.factories, first.supply_depots), (3, 3))
+        self.assertEqual((first.hospitals, second.hospitals), (1, 1))
+
+    def test_build_buttons_disable_at_limit(self):
+        pygame.init()
+        try:
+            for blitz in (False, True):
+                with self.subTest(blitz=blitz):
+                    game = main.RiskGame(2, blitz=blitz)
+                    territory = next(t for t in game.owned(0) if not t.is_ocean)
+                    territory.materials = 300
+                    territory.workshops = 2 if blitz else 3
+                    territory.trading_posts = territory.hospitals = territory.transportation_posts = 1
+                    game.phase, game.selected = "reinforce", territory.name
+                    with patch.object(main, "draw_button") as draw:
+                        main.draw_infrastructure_panel(
+                            pygame.Surface((main.WIDTH, main.HEIGHT)), game, main.make_buttons()
+                        )
+                    states = {call.args[2]: call.args[3] for call in draw.call_args_list}
+                    self.assertFalse(states["BUILD WORKSHOP"])
+                    self.assertFalse(states["BUILD TRADING POST"])
+                    if not blitz:
+                        self.assertFalse(states["BUILD HOSPITAL"])
+                        self.assertFalse(states["BUILD TRANSPORT POST"])
+                        self.assertTrue(states["BUILD FACTORY"])
+                        self.assertTrue(states["BUILD SUPPLY DEPOT"])
+        finally:
+            pygame.quit()
 
 
 class WorkshopTests(unittest.TestCase):
@@ -1807,11 +1867,12 @@ class TransportationPostTests(unittest.TestCase):
         self.land.materials = 60
         game.buy_transportation_post()
         game.buy_transportation_post()
-        self.assertEqual((self.land.materials, self.land.transportation_posts), (0, 2))
+        self.assertEqual((self.land.materials, self.land.transportation_posts), (30, 1))
+        self.assertIn("maximum", game.logs[-1])
         self.assertEqual(self.other.materials, 100)
         game.phase = "attack"
         game.buy_transportation_post()
-        self.assertEqual(self.land.transportation_posts, 2)
+        self.assertEqual(self.land.transportation_posts, 1)
         self.assertIn("only be built during reinforcement", game.logs[-1])
 
     def test_transport_between_posts_during_ferry_phase(self):
@@ -1888,11 +1949,12 @@ class TradingPostTests(unittest.TestCase):
         self.land.materials = 60
         game.buy_trading_post()
         game.buy_trading_post()
-        self.assertEqual((self.land.materials, self.land.trading_posts), (0, 2))
+        self.assertEqual((self.land.materials, self.land.trading_posts), (30, 1))
+        self.assertIn("maximum", game.logs[-1])
         self.assertEqual(self.other.materials, 100)
         game.phase = "attack"
         game.buy_trading_post()
-        self.assertEqual(self.land.trading_posts, 2)
+        self.assertEqual(self.land.trading_posts, 1)
         self.assertIn("only be built during reinforcement", game.logs[-1])
 
     def test_trading_post_makes_all_materials_fungible_for_purchases(self):

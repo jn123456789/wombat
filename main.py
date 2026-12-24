@@ -7845,6 +7845,17 @@ class RiskGame:
         split_cost = cost // len(MATERIAL_TYPES)
         return all(territory.material_stock[kind] >= split_cost for kind in MATERIAL_TYPES)
 
+    def infrastructure_limit(self, attribute):
+        if attribute == "workshops":
+            return 2 if self.blitz else 3
+        if attribute in ("hospitals", "trading_posts", "transportation_posts"):
+            return 1
+        return None
+
+    def has_infrastructure_room(self, territory, attribute):
+        limit = self.infrastructure_limit(attribute)
+        return limit is None or getattr(territory, attribute) < limit
+
     def buy_infrastructure(self, label, attribute, cost):
         if self.blitz and attribute not in ("workshops", "trading_posts"):
             self.log("Only workshops and trading posts are available in Blitz Chaos games.")
@@ -7856,6 +7867,9 @@ class RiskGame:
             self.log(f"Select an owned territory before building a {label}.")
             return
         territory = self.territories[self.selected]
+        if not self.has_infrastructure_room(territory, attribute):
+            self.log(f"{territory.name} already has the maximum number of {label} buildings.")
+            return
         if not self.can_afford_infrastructure(territory, cost):
             self.log(f"Not enough local materials for a {label} (cost {cost}).")
             return
@@ -8869,9 +8883,9 @@ def draw_infrastructure_panel(surface, game, buttons):
         text(surface, f"{game.phase.upper()} PHASE / BLITZ CHAOS", (PANEL_RECT.x + 20, PANEL_RECT.y + 224), 15, MUTED)
         draw_materials_and_continents(surface, game, PANEL_RECT.y + 246, PANEL_RECT.y + 474)
         territory = game.territories[game.selected] if game.selected else None
-        text(surface, f"Workshops: {territory.workshops if territory else '-'}",
+        text(surface, f"Workshops: {territory.workshops if territory else '-'}/2",
              (PANEL_RECT.x + 20, PANEL_RECT.y + 540), 17, TEXT)
-        text(surface, f"Trading posts: {territory.trading_posts if territory else '-'}",
+        text(surface, f"Trading posts: {territory.trading_posts if territory else '-'}/1",
              (PANEL_RECT.x + 20, PANEL_RECT.y + 558), 17, TEXT)
         text(surface, f"Local materials: {territory.materials if territory else '-'}",
              (PANEL_RECT.x + 20, PANEL_RECT.y + 594), 17, TEXT)
@@ -8880,10 +8894,12 @@ def draw_infrastructure_panel(surface, game, buttons):
                  (PANEL_RECT.x + 20, PANEL_RECT.y + 612), 14, MUTED)
         eligible = game.phase == "reinforce" and territory is not None and territory.owner == game.player
         draw_button(surface, buttons["buy_workshop"], "BUILD WORKSHOP",
-                    eligible and game.can_afford_infrastructure(territory, WORKSHOP_COST),
+                    eligible and game.has_infrastructure_room(territory, "workshops")
+                    and game.can_afford_infrastructure(territory, WORKSHOP_COST),
                     accent=True, small=True)
         draw_button(surface, buttons["buy_trading_post"], "BUILD TRADING POST",
-                    eligible and game.can_afford_infrastructure(territory, TRADING_POST_COST),
+                    eligible and game.has_infrastructure_room(territory, "trading_posts")
+                    and game.can_afford_infrastructure(territory, TRADING_POST_COST),
                     accent=True, small=True)
         text(surface, "Switch to Troops for other controls.",
              (PANEL_RECT.x + 20, PANEL_RECT.y + 752), 15, MUTED)
@@ -8917,13 +8933,13 @@ def draw_infrastructure_panel(surface, game, buttons):
          (PANEL_RECT.x + 20, PANEL_RECT.y + 486), 17, TEXT)
     text(surface, f"Factories: {territory.factories if territory else '-'}",
          (PANEL_RECT.x + 20, PANEL_RECT.y + 504), 17, TEXT)
-    text(surface, f"Hospitals: {territory.hospitals if territory else '-'}",
+    text(surface, f"Hospitals: {territory.hospitals if territory else '-'}/1",
          (PANEL_RECT.x + 20, PANEL_RECT.y + 522), 17, TEXT)
-    text(surface, f"Workshops: {territory.workshops if territory else '-'}",
+    text(surface, f"Workshops: {territory.workshops if territory else '-'}/3",
          (PANEL_RECT.x + 20, PANEL_RECT.y + 540), 17, TEXT)
-    text(surface, f"Trading posts: {territory.trading_posts if territory else '-'}",
+    text(surface, f"Trading posts: {territory.trading_posts if territory else '-'}/1",
          (PANEL_RECT.x + 20, PANEL_RECT.y + 558), 17, TEXT)
-    text(surface, f"Transportation posts: {territory.transportation_posts if territory else '-'}",
+    text(surface, f"Transportation posts: {territory.transportation_posts if territory else '-'}/1",
          (PANEL_RECT.x + 20, PANEL_RECT.y + 576), 17, TEXT)
     text(surface, f"Local materials: {territory.materials if territory else '-'}",
          (PANEL_RECT.x + 20, PANEL_RECT.y + 594), 17, TEXT)
@@ -8946,19 +8962,19 @@ def draw_infrastructure_panel(surface, game, buttons):
                 accent=True, small=True)
     draw_button(surface, buttons["buy_hospital"], "BUILD HOSPITAL",
                 game.phase == "reinforce" and territory is not None and territory.owner == game.player
-                and can_afford_hospital,
+                and game.has_infrastructure_room(territory, "hospitals") and can_afford_hospital,
                 accent=True, small=True)
     draw_button(surface, buttons["buy_workshop"], "BUILD WORKSHOP",
                 game.phase == "reinforce" and territory is not None and territory.owner == game.player
-                and can_afford_workshop,
+                and game.has_infrastructure_room(territory, "workshops") and can_afford_workshop,
                 accent=True, small=True)
     draw_button(surface, buttons["buy_trading_post"], "BUILD TRADING POST",
                 game.phase == "reinforce" and territory is not None and territory.owner == game.player
-                and can_afford_trading_post,
+                and game.has_infrastructure_room(territory, "trading_posts") and can_afford_trading_post,
                 accent=True, small=True)
     draw_button(surface, buttons["buy_transportation_post"], "BUILD TRANSPORT POST",
                 game.phase == "reinforce" and territory is not None and territory.owner == game.player
-                and can_afford_transport_post,
+                and game.has_infrastructure_room(territory, "transportation_posts") and can_afford_transport_post,
                 accent=True, small=True)
     text(surface, "Switch to Troops for other controls.",
          (PANEL_RECT.x + 20, PANEL_RECT.y + 752), 15, MUTED)
